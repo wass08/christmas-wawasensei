@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Christmas Experience #1 — WebGPU</title>
+  <link rel="icon" href="data:," />
+  <!-- Self-hosted Google Fonts (SIL OFL 1.1, licences in /public/fonts) so recording works offline -->
+  <link rel="preload" href="/fonts/cormorant-garamond-500-italic-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/jetbrains-mono-500-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <style>
+    @font-face {
+      font-family: 'Cormorant Garamond'; font-style: italic; font-weight: 500; font-display: block;
+      src: url('/fonts/cormorant-garamond-500-italic-latin.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'JetBrains Mono'; font-style: normal; font-weight: 500; font-display: block;
+      src: url('/fonts/jetbrains-mono-500-latin.woff2') format('woff2');
+    }
+    html, body { margin: 0; height: 100%; background: #030102; overflow: hidden; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    /* Branding: solid white mark, bottom-right, inside a ~4% safe margin so it survives
+       X / social crops (16:9, 1:1, 9:16 centre-crop keeps it if the frame is portrait). */
+    .brand {
+      position: fixed; right: max(3.2vmin, 18px); bottom: max(3.2vmin, 18px);
+      width: clamp(96px, 11vmin, 220px); height: auto;
+      opacity: 0; pointer-events: none; user-select: none;
+      filter: drop-shadow(0 1px 6px rgba(0, 0, 0, 0.45));
+      transition: opacity 1.6s ease 0.6s;
+    }
+    body.ready .brand { opacity: 0.92; }
+    /* Title: bottom-left, mirroring the logo's safe margin; small so the ornament stays the hero */
+    .title {
+      position: fixed; left: max(3.2vmin, 18px); bottom: max(3.2vmin, 18px);
+      margin: 0; display: flex; align-items: baseline; gap: 0.55em;
+      font-size: clamp(17px, 2.5vmin, 38px); line-height: 1; font-weight: 500;
+      pointer-events: none; user-select: none;
+      opacity: 0; transition: opacity 1.6s ease 0.6s;
+    }
+    body.ready .title { opacity: 1; }
+    .title-name {
+      font-family: 'Cormorant Garamond', Georgia, serif; font-style: italic; font-weight: 500;
+      color: #f4ecdf; letter-spacing: -0.01em;
+      text-shadow: 0 1px 2px rgba(10, 2, 4, 0.75), 0 2px 14px rgba(10, 2, 4, 0.55);
+    }
+    .title-num {
+      font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 500;
+      font-size: 0.5em; text-transform: uppercase; letter-spacing: 0.22em;
+      color: #d9b878; text-shadow: 0 1px 6px rgba(10, 2, 4, 0.6);
+    }
+    /* ?loop: no intro, t = 0 looks like any other frame */
+    body.loop .brand, body.loop .title { transition: none; }
+  </style>
+  <script>if (new URLSearchParams(location.search).has('loop')) document.documentElement.classList.add('loop-mode');</script>
+</head>
+<body>
+  <div id="app" data-testid="scene-root"></div>
+  <h1 class="title" data-testid="title"><span class="title-name">Christmas Experience</span> <span class="title-num">#1</span></h1>
+  <img class="brand" data-testid="brand-logo" src="/brand/wawasensei-white.png" alt="Wawa Sensei" draggable="false" />
+  <script>if (document.documentElement.classList.contains('loop-mode')) document.body.classList.add('loop');</script>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

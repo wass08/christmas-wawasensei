@@ -1,0 +1,16 @@
+{
+  "name": "christmas-wawasensei",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "experiences/*"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "preview": "npx vite preview --outDir dist --port 5200 --strictPort",
+    "thumbs": "node scripts/thumbs.mjs"
+  },
+  "devDependencies": {
+    "vite": "6.4.6"
+  }
+}

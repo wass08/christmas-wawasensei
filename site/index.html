@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Christmas Experiences · Wawa Sensei</title>
+  <meta name="description" content="Interactive Christmas experiences in WebGPU by Wawa Sensei." />
+  <meta property="og:title" content="Christmas Experiences · Wawa Sensei" />
+  <meta property="og:description" content="Interactive Christmas experiences in WebGPU." />
+  <meta property="og:image" content="https://christmas.wawasensei.dev/thumbs/01-glass-bauble.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="data:," />
+  <link rel="preload" href="/cormorant-garamond-500-italic-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <style>
+    @font-face { font-family: 'Cormorant Garamond'; font-style: italic; font-weight: 500; font-display: swap; src: url('/cormorant-garamond-500-italic-latin.woff2') format('woff2'); }
+    @font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url('/jetbrains-mono-500-latin.woff2') format('woff2'); }
+    :root { --ink: #f4ecdf; --gold: #d9b878; --muted: rgba(244, 236, 223, 0.62); --pad: max(5vmin, 24px); }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      color: var(--ink);
+      background: radial-gradient(120% 90% at 50% 0%, #4a0f1c 0%, #2a0811 55%, #16040a 100%) fixed;
+      font-family: 'Cormorant Garamond', Georgia, serif;
+      padding: var(--pad) var(--pad) calc(var(--pad) + 80px);
+    }
+    header { max-width: 1200px; margin: 0 auto clamp(28px, 6vmin, 64px); }
+    .kicker { font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 500; font-size: 12px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--gold); margin: 0 0 14px; }
+    h1 { font-style: italic; font-weight: 500; font-size: clamp(40px, 7vmin, 76px); letter-spacing: -0.01em; line-height: 1; margin: 0; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45); }
+    ul { list-style: none; padding: 0; margin: 0 auto; max-width: 1200px; display: grid; gap: clamp(20px, 3vmin, 36px); grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
+    .card { display: block; color: inherit; text-decoration: none; border-radius: 14px; outline-offset: 6px; }
+    .card img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 14px; background: #1c060c;
+      box-shadow: 0 0 0 1px rgba(217, 184, 120, 0.18), 0 18px 40px -18px rgba(0, 0, 0, 0.7); transition: transform 0.35s cubic-bezier(.2,.7,.2,1), box-shadow 0.35s; }
+    .card:hover img, .card:focus-visible img { transform: translateY(-4px); box-shadow: 0 0 0 1px rgba(217, 184, 120, 0.55), 0 26px 50px -18px rgba(0, 0, 0, 0.8); }
+    .card:active img { transform: translateY(-1px) scale(0.995); }
+    .label { display: block; margin-top: 16px; font-style: italic; font-weight: 500; font-size: 28px; letter-spacing: -0.01em; text-shadow: 0 1px 10px rgba(0, 0, 0, 0.4); }
+    .num { font-family: 'JetBrains Mono', ui-monospace, monospace; font-style: normal; font-size: 13px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--gold); margin-left: 6px; vertical-align: 0.45em; }
+    .sub { display: block; margin-top: 4px; font-size: 18px; color: var(--muted); }
+    .brand { position: fixed; right: max(3.2vmin, 18px); bottom: max(3.2vmin, 18px); width: clamp(96px, 11vmin, 180px); opacity: 0.92; pointer-events: none; filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.45)); }
+  </style>
+</head>
+<body>
+  <header>
+    <p class="kicker">Wawa Sensei · WebGPU</p>
+    <h1>Christmas Experiences</h1>
+  </header>
+  <main>
+    <ul data-testid="experience-list"><!--CARDS-->
+    </ul>
+  </main>
+  <img class="brand" src="/wawasensei-white.png" alt="Wawa Sensei" draggable="false" data-testid="brand-logo" />
+</body>
+</html>
