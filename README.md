@@ -15,4 +15,10 @@ npm run dev -w experiences/01-glass-bauble   # dev one experience (port 5191)
 
 Add an experience: create `experiences/NN-name/` (own Vite project with fixed dev port), add an entry to `site/experiences.json` (it controls the order: first entry is shown first), then generate a thumbnail with `node scripts/thumbs.mjs NN-name http://127.0.0.1:<port>/`.
 
+Shared page chrome (`scripts/experience-chrome.mjs`, injected at build time into every `/N/` page, so new experiences get it for free):
+- og/twitter meta (`summary_large_image`, absolute URLs). The card image is the entry's `"og"` field in `experiences.json` (1200x630 JPG in `site/og/`, served from `/og/`). The listing at `/` uses the first entry's OG image.
+- a small "All experiences" back link, top-left (`[data-testid="back-button"]`). It's hidden with `?loop` (any value) or `?ui=0` for recordings. It only covers its own box, so it never blocks dragging.
+
+Smoke test (production build): `npm run build && npm run preview`, then `node scripts/smoke.mjs http://localhost:5200 review`.
+
 Deployed on Vercel from `main`; DNS for `christmas.wawasensei.dev` is a Cloudflare CNAME (DNS only) to Vercel.

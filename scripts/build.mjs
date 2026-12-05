@@ -2,6 +2,7 @@
 import { build } from 'vite';
 import { readFileSync, writeFileSync, cpSync, rmSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { experienceChrome, socialHtml, SITE, SITE_NAME, DEFAULT_OG } from './experience-chrome.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const dist = resolve(root, 'dist');
@@ -15,6 +16,7 @@ for (const x of list) {
     root: resolve(root, 'experiences', x.dir),
     base: `/${x.slug}/`,
     logLevel: 'warn',
+    plugins: [experienceChrome(x)], // og/twitter meta + back link to the listing (scripts/experience-chrome.mjs)
     build: { target: 'esnext', outDir: resolve(dist, x.slug), emptyOutDir: true },
   });
 }
@@ -30,6 +32,13 @@ const cards = list.map((x, i) => `
         </a>
       </li>`).join('');
 cpSync(resolve(root, 'site'), dist, { recursive: true, filter: (p) => !p.endsWith('index.html') && !p.endsWith('experiences.json') });
-const html = readFileSync(resolve(root, 'site/index.html'), 'utf8').replace('<!--CARDS-->', cards);
+const social = socialHtml({
+  title: SITE_NAME,
+  description: 'Interactive Christmas experiences in WebGPU by Wawa Sensei.',
+  url: `${SITE}/`,
+  image: `${SITE}/${list[0]?.og ?? DEFAULT_OG}`, // first card's 1200x630 OG image
+  imageAlt: SITE_NAME,
+});
+const html = readFileSync(resolve(root, 'site/index.html'), 'utf8').replace('<!--CARDS-->', cards).replace('<!--SOCIAL-->', social);
 writeFileSync(resolve(dist, 'index.html'), html);
 console.log(`\nlisting: ${list.length} experience(s) -> dist/index.html`);
