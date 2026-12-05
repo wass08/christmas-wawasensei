@@ -7,5 +7,13 @@
     "subtitle": "A glass bauble on a satin ribbon. Pull it and let go.",
     "thumb": "thumbs/01-glass-bauble.jpg",
     "og": "og/christmas-1.jpg"
+  },
+  {
+    "slug": "2",
+    "dir": "02-santa-sleigh",
+    "number": "#2",
+    "name": "Christmas Experience",
+    "subtitle": "Santa's sleigh over a foggy, lit village. Move your mouse and the team follows.",
+    "thumb": "thumbs/02-santa-sleigh.jpg"
   }
 ]

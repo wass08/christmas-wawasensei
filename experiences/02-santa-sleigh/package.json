@@ -1,0 +1,17 @@
+{
+  "name": "santa-sleigh",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5192 --strictPort",
+    "build": "vite build",
+    "test": "node --test tests/"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "vite": "6.4.6"
+  }
+}
