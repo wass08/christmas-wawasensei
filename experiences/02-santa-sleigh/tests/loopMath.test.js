@@ -8,7 +8,7 @@ const close = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 test('parseLoop: off, bare, value, clamp, whole steps', () => {
   assert.equal(parseLoop(''), 0);
   assert.equal(parseLoop('?mode=auto'), 0);
-  assert.equal(parseLoop('?loop'), 20);
+  assert.equal(parseLoop('?loop'), 24);
   assert.equal(parseLoop('?loop=20&mode=auto&ui=0'), 20);
   assert.equal(parseLoop('?loop=3'), 12);
   assert.equal(parseLoop('?loop=999'), 120);

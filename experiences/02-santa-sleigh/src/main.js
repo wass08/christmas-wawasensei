@@ -3,15 +3,16 @@ import { pass, uniform, screenUV, vec2, vec3, vec4, smoothstep, length, hash, fl
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { createWorld } from './world.js';
 import { loadTeam, PAIRS, PAIR_GAP, SLEIGH_D, PAIR_HALF } from './team.js';
-import { Trail, Chaser, PASSES, passSpline, exitSpline } from './flight.js';
+import { Trail, Chaser, Spline, PASSES, passSpline, exitSpline } from './flight.js';
 import { CameraRig, responsiveFov } from './fx/cameraRig.js';
 import { createSleighTrail } from './fx/sleighTrail.js';
 import { createSfx, computeSfxParams } from './sfx.js';
 import { LOOP_T } from './loopNodes.js';
-import { STEP, wrapStep, snapCyclesEven } from './loopMath.js';
+import { STEP, wrapStep, snapCyclesEven, snapRad } from './loopMath.js';
+import { cameraPath, heroPoints, window2, loopFov, SKIM, arcAt, speedAt, arcBasis, solve3 } from './loopShot.js';
 
 const Q = new URLSearchParams(location.search);
-// ?loop=T: deterministic T-second timeline (flyby, then swoop), Cinematic only; see README
+// ?loop=T: deterministic T-second single shot (no cuts), Cinematic only; see README
 const LOOP = LOOP_T;
 const STEPS = LOOP ? Math.round(LOOP / STEP) : 0;
 let plan = null;            // loop timeline (built by buildPlan(), per aspect ratio)
@@ -44,10 +45,12 @@ let aspectW = 1;
 // &zoom=Z tightens (Z > 1) or widens the lens on every shot, e.g. for vertical social crops
 const ZOOM = Math.min(3, Math.max(0.5, parseFloat(Q.get('zoom') ?? '1') || 1));
 const lens = (fov) => (ZOOM === 1 ? fov : (2 * Math.atan(Math.tan((fov * Math.PI) / 360) / ZOOM) * 180) / Math.PI);
+const fovFor = LOOP ? loopFov : responsiveFov;
 function applyCamera(pos, look, baseFov) {
   camera.position.set(pos[0], pos[1], pos[2]);
-  const targetFov = lens(responsiveFov(baseFov, camera.aspect));
-  if (Math.abs(camera.fov - targetFov) > 1e-4) {
+  const targetFov = lens(fovFor(baseFov, camera.aspect));
+  // loop mode: always set it, so the lens never depends on the previous frame (exact seeks)
+  if (LOOP || Math.abs(camera.fov - targetFov) > 1e-4) {
     camera.fov = targetFov;
     camera.updateProjectionMatrix();
   }
@@ -57,10 +60,15 @@ function applyCamera(pos, look, baseFov) {
 function frame() {
   const a = window.innerWidth / window.innerHeight;
   camera.aspect = a;
-  camera.fov = lens(responsiveFov(camRig.fov, a));
+  camera.fov = lens(fovFor(camRig.fov, a));
   camera.updateProjectionMatrix();
   uAspect.value = a;
   aspectW = Math.max(0.75, Math.min(1.35, a / (16 / 9)));
+  // loop: the path spreads with the frame's actual horizontal coverage (narrow cuts see less)
+  if (LOOP) {
+    const tanH = (fov) => Math.tan((fov * Math.PI) / 360);
+    aspectW = Math.max(0.5, Math.min(1.35, (tanH(loopFov(40, a)) * a) / (tanH(40) * (16 / 9))));
+  }
 }
 frame();
 applyCamera(camRig.pos, camRig.look, camRig.fov);
@@ -535,6 +543,12 @@ function step(dt) {
 function cameraStep(dt) {
   trail.sample(SLEIGH_D * 0.5, _centreArr);
   trail.tangent(SLEIGH_D * 0.5, _dirArr);
+  if (LOOP) {
+    // loop mode: the analytic one-shot camera (a pure function of loop time, no springs)
+    const c = loopCam(t, plan);
+    applyCamera(c.pos, c.look, c.fov);
+    return onScreen(_centreArr, 0.6);
+  }
   const teamVis = onScreen(_centreArr, 0.6);
   let camKind = 'pass';
   let shotName = camRig.shotName;
@@ -618,7 +632,7 @@ function afterLeader(dt) {
 
   // GPU magic stardust & runner ribbons (emit only while flying; existing sparks fade on GPU)
   const isFlying = state.hold <= 0 && (state.mode === 'follow' || Boolean(state.run));
-  magicTrail.update(t, dt, camera, { emit: isFlying });
+  magicTrail.update(t, dt, camera, { emit: isFlying && (!LOOP || t < plan.emitOff) });
 
   // Procedural audio: spatialized gallop-synced bells, wind/whoosh, distant village ambience
   const live = sfx && audioCtx && audioCtx.state === 'running' && !sfxMuted;
@@ -646,17 +660,22 @@ function afterLeader(dt) {
 }
 
 // ---------------------------------------------------------------------------
-// Seamless loop (?loop=T, default 20 s): pass 'flyby' then 'swoop', exactly T seconds.
-// Fixed 1/60 s steps; step k shows loop time (k mod STEPS) / 60 and depends on nothing else:
-// each pass starts on a cut with a full reset (trail pre-filled along the path, camera at rest
-// on its target, poses, gallop, stardust RNG), so seeking anywhere is exact and frame k + STEPS
-// is frame k. Time-driven shaders use loop-snapped rates (src/loopNodes.js).
-// The plan is calibrated per aspect ratio: the team bursts into frame ~0.5 s after each cut and
-// the next cut happens right after it has fully left, then speeds are scaled to fill T exactly.
+// Seamless loop (?loop=T, default 24 s): ONE continuous shot, no cuts (src/loopShot.js).
+// Fixed 1/60 s steps; step k shows loop time (k mod STEPS) / 60 and depends on nothing else.
+// The camera is an analytic closed C2 path of the loop phase (plus a gentle, smooth look-at
+// tracking of the team while it is on screen), so it has no state and no seam. The team flies a
+// single pass along HERO_PATH; at k = 0 it is far outside the frame, so the flight state (trail
+// pre-filled along the path, poses, gallop, Santa's pompom, seeded stardust) is reset there,
+// invisibly. Stardust stops emitting once the team has left and is fully faded by the wrap.
+// Per aspect ratio, the start point and one speed are calibrated so the team enters the frame at
+// LOOP_ENTER s and has fully left by T - LOOP_TAIL s (the camera then eases back to its start).
 // ---------------------------------------------------------------------------
-const LOOP_PASSES = ['flyby', 'swoop'];
-const LOOP_ENTER = [0.6, 0.45];   // s after each cut when the head of the team enters the frame
-const LOOP_EXIT_PAD = 0.12;       // s between the team fully leaving the frame and the next cut
+const LOOP_ENTER = 1.5;           // s: the head of the team appears (frame 0 is the empty village)
+const LOOP_TAIL = 4.5;            // s before the wrap by which the whole team has left the frame
+const LOOP_HERO = 0.44;           // loop phase at which the middle of the team is over the star
+const LOOP_TRACK = 0.55;          // how much the look direction leans toward the team mid-pass
+const camPath = LOOP ? cameraPath() : null;
+const BREATH = LOOP ? [0.41, 0.73, 0.53, 0.29, 0.31, 0.37, 0.47].map((w) => snapRad(w, LOOP)) : null;
 let simKw = -1;
 let loopK = 0;
 
@@ -669,87 +688,116 @@ function teamInFrame(m) {
   return false;
 }
 
-function segStart(seg) {
-  t = seg.k0 * STEP;
+// Team centre at loop time t, low-passed (Gaussian over +-0.4 s) so the look-at stays silky
+const _tc = [0, 0, 0];
+function teamCentreSmooth(t, P, out) {
+  out[0] = out[1] = out[2] = 0;
+  let ws = 0;
+  for (let j = -4; j <= 4; j++) {
+    const w = Math.exp(-(j * j) / 8);
+    P.sp.atExt(arcAt(P, t + j * 0.1) - SLEIGH_D * 0.5, _tc);
+    out[0] += _tc[0] * w; out[1] += _tc[1] * w; out[2] += _tc[2] * w;
+    ws += w;
+  }
+  out[0] /= ws; out[1] /= ws; out[2] /= ws;
+  return out;
+}
+
+/** Camera pose at loop time t (pure function of t and the plan). */
+const _ctr = [0, 0, 0];
+function loopCam(t, P) {
+  const c = camPath(t / LOOP);
+  const B = BREATH, b = 0.1;
+  c.pos[0] += (Math.sin(t * B[0]) * 0.65 + Math.sin(t * B[1] + 1.4) * 0.35) * b;
+  c.pos[1] += (Math.sin(t * B[2] + 0.9) * 0.7 + Math.cos(t * B[3]) * 0.3) * b * 0.65;
+  c.pos[2] += Math.sin(t * B[4] + 2.1) * b * 0.4;
+  c.look[0] += Math.sin(t * B[5] + 0.5) * b * 0.45;
+  c.look[1] += Math.cos(t * B[6] + 1.8) * b * 0.35;
+  const w = LOOP_TRACK * window2(t, LOOP_ENTER - 1.1, LOOP_ENTER + 3.5, LOOP - LOOP_TAIL - 2.5, LOOP - 1.5);
+  if (w > 1e-6) {
+    teamCentreSmooth(t, P, _ctr);
+    const dx = c.look[0] - c.pos[0], dy = c.look[1] - c.pos[1], dz = c.look[2] - c.pos[2];
+    const L0 = Math.hypot(dx, dy, dz);
+    const ex = _ctr[0] - c.pos[0], ey = _ctr[1] - c.pos[1], ez = _ctr[2] - c.pos[2];
+    const L1 = Math.hypot(ex, ey, ez);
+    const bx = (dx / L0) * (1 - w) + (ex / L1) * w;
+    const by = (dy / L0) * (1 - w) + (ey / L1) * w;
+    const bz = (dz / L0) * (1 - w) + (ez / L1) * w;
+    const bl = Math.hypot(bx, by, bz);
+    c.look[0] = c.pos[0] + (bx / bl) * L0;
+    c.look[1] = c.pos[1] + (by / bl) * L0;
+    c.look[2] = c.pos[2] + (bz / bl) * L0;
+  }
+  return c;
+}
+
+function segStart(P) {
+  t = 0;
   uTime.value = t; uAge.value = t;
-  const sp = seg.sp, back = TAIL + 10;
-  const a = sp.atExt(seg.sIn - back), b = sp.atExt(seg.sIn - back + 0.5);
+  const sp = P.sp, back = TAIL + 10, sIn = arcAt(P, 0), v0 = speedAt(P, 0);
+  const a = sp.atExt(sIn - back), b = sp.atExt(sIn - back + 0.5);
   trail.reset(a[0], a[1], a[2], b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-  for (let s = seg.sIn - back + 0.1; s < seg.sIn - 1e-6; s += 0.1) trail.push(...sp.atExt(s));
-  trail.push(...sp.atExt(seg.sIn));
+  for (let s = sIn - back + 0.1; s < sIn - 1e-6; s += 0.1) trail.push(...sp.atExt(s));
+  trail.push(...sp.atExt(sIn));
   state.mode = 'auto';
-  state.run = { name: seg.name, isExit: false, spline: sp, s: seg.sIn, speed: seg.v };
+  state.run = { name: 'hero', isExit: false, spline: sp, s: sIn, speed: v0 };
   state.gap = 0; state.hold = 0; state.ff = 1;
-  leadSpeed = smoothSpeed = seg.v;
-  smoothCadence = cadenceFor(seg.v);
+  leadSpeed = smoothSpeed = v0;
+  smoothCadence = cadenceFor(v0);
   resetTeamPose();
   team.santa.pomA = 0; team.santa.pomV = 0;
   for (const d of team.deer) { d.act.time = d.phase * d.act.getClip().duration; d.mixer.update(0); }
-  magicTrail.reset(20261225 + seg.i * 7919);
+  magicTrail.reset(20261225);
   prevCamDist = null; smoothRadialVel = 0;
-  camRig.shotName = seg.name;
-  camSnap = true;
-  app.dataset.pass = seg.name;
+  app.dataset.pass = 'hero';
 }
 
-// CPU-only dry run of one pass (trail + camera, no rendering): when does the team enter / leave?
-function dryRun(name, sIn, v) {
-  const sp = passSpline(PASSES.find((p) => p.name === name), aspectW, TAIL);
-  const seg = { i: 0, name, sp, sIn, v, k0: 0 };
-  segStart(seg);
-  cameraStep(0);
-  const startVisible = teamInFrame(0.02);
-  let enter = -1, last = -1;
-  const maxJ = Math.ceil((sp.length + TAIL + 80 - sIn) / v / STEP);
-  for (let j = 1; j <= maxJ; j++) {
-    t = j * STEP;
-    state.run.s = sIn + v * j * STEP;
-    trail.push(...sp.atExt(state.run.s));
-    cameraStep(STEP);
-    if (enter < 0 && teamInFrame(0.02)) enter = j;
-    if (teamInFrame(0.2)) last = j;
+// CPU-only scan of one period (analytic camera + path, no simulation or rendering):
+// when does any part of the team first appear, and when has all of it left?
+const _sp3 = [0, 0, 0];
+function scanVisibility(P) {
+  const vis = (t, m) => {
+    const c = loopCam(t, P);
+    applyCamera(c.pos, c.look, c.fov);
+    camera.updateMatrixWorld();
+    const s = arcAt(P, t);
+    for (let d = -1; d <= SLEIGH_D + 1.5; d += 0.5) if (onScreen(P.sp.atExt(s - d, _sp3), m)) return true;
+    return false;
+  };
+  let enter = -1, leave = -1;
+  for (let k = 0; k < STEPS; k++) {
+    const tt = k * STEP;
+    if (enter < 0 && vis(tt, 0.1)) enter = tt;
+    if (vis(tt, 0.22)) leave = tt;
   }
-  return { sp, startVisible, enter: enter * STEP, leave: last * STEP };
-}
-
-function calibratePass(name, enterAt, v) {
-  let sIn = -12, r = dryRun(name, sIn, v);
-  for (let g = 0; r.startVisible && g < 12; g++) { sIn -= 10; r = dryRun(name, sIn, v); }
-  for (let it = 0; it < 3; it++) {
-    if (r.enter < 0) break;
-    sIn += v * (r.enter - enterAt);
-    r = dryRun(name, sIn, v);
-  }
-  const sOut = sIn + v * (r.leave + LOOP_EXIT_PAD);
-  return { name, sp: r.sp, sIn, sOut, enter: r.enter, dur: (sOut - sIn) / v };
+  return { enter, leave, atZero: vis(0, 0.22) };
 }
 
 function buildPlan() {
-  let v = AUTO_SPEED;
-  let cal = LOOP_PASSES.map((n, i) => calibratePass(n, LOOP_ENTER[i], v));
-  for (let it = 0; it < 2; it++) {
-    const total = cal.reduce((a, c) => a + c.dur, 0);
-    v *= total / LOOP;          // same speed everywhere, scaled so both passes fill T
-    cal = LOOP_PASSES.map((n, i) => calibratePass(n, LOOP_ENTER[i], v));
+  const sp = new Spline(heroPoints(aspectW));
+  const tE = LOOP_ENTER, tH = LOOP_HERO * LOOP, tL = LOOP - LOOP_TAIL;
+  // the middle of the team is over the star at tH (Rudolph is half a team length past it)
+  const sH = sp.s[64 * SKIM] + SLEIGH_D * 0.5;
+  const P = { sp, s0: 0, v1: AUTO_SPEED, v2: AUTO_SPEED, a: tH - 2.5, D: 5 };
+  P.s0 = sH - AUTO_SPEED * tH;
+  let r = scanVisibility(P);
+  for (let it = 0; it < 8 && r.enter >= 0; it++) {
+    const sE = arcAt(P, r.enter), sL = arcAt(P, r.leave);
+    const [s0, v1, v2] = solve3([arcBasis(P, tE), arcBasis(P, tH), arcBasis(P, tL)], [sE, sH, sL]);
+    Object.assign(P, { s0, v1, v2 });
+    r = scanVisibility(P);
   }
-  const total = cal.reduce((a, c) => a + c.dur, 0);
-  const k1 = Math.round((cal[0].dur / total) * STEPS);
-  const ks = [[0, k1], [k1, STEPS]];
-  const segs = cal.map((c, i) => ({
-    i, name: c.name, sp: c.sp, sIn: c.sIn, sOut: c.sOut,
-    k0: ks[i][0], k1: ks[i][1],
-    v: (c.sOut - c.sIn) / ((ks[i][1] - ks[i][0]) * STEP),
-    enter: c.enter,
-  }));
-  const t1 = k1 * STEP;
-  const cad = cadenceFor((segs[0].v + segs[1].v) / 2);
+  if (r.atZero || r.enter < 0) console.warn('loop plan: team visible at frame 0 or never visible', r);
+  const cad = cadenceFor(P.v2);
   plan = {
-    T: LOOP, steps: STEPS, aspect: camera.aspect, segs,
+    T: LOOP, steps: STEPS, aspect: camera.aspect, ...P, hero: tH,
+    enter: r.enter, leave: r.leave,
+    emitOff: r.leave + 0.15,       // no new stardust once the team is gone: all faded by the wrap
     // offline/live sound: gallop bell half-beats per second (even count per loop), village events
-    beatRate: snapCyclesEven(computeSfxParams({ cadence: cad, speed: segs[0].v }).gallopHz * 2, LOOP),
+    beatRate: snapCyclesEven(computeSfxParams({ cadence: cad, speed: P.v2 }).gallopHz * 2, LOOP),
     events: [
-      { type: 'church', at: +(t1 + 0.35).toFixed(4), level: 0.7 },
-      { type: 'celesta', at: +(LOOP - 3.4).toFixed(4), level: 0.58 },
+      { type: 'church', at: 0.5, level: 0.7 },
+      { type: 'celesta', at: +(r.leave + 0.5).toFixed(4), level: 0.58 },
     ],
   };
   simKw = -1;
@@ -757,22 +805,19 @@ function buildPlan() {
   return plan;
 }
 
-const segFor = (kw) => (kw < plan.segs[0].k1 ? plan.segs[0] : plan.segs[1]);
-
 function simTo(kw) {
-  const seg = segFor(kw);
-  if (simKw < 0 || kw < simKw || segFor(simKw) !== seg) {
-    segStart(seg);
+  if (simKw < 0 || kw < simKw) {
+    segStart(plan);
     afterLeader(0);
-    simKw = seg.k0;
+    simKw = 0;
   }
   while (simKw < kw) {
     simKw++;
     t = simKw * STEP;
     uTime.value = t; uAge.value = t;
-    state.run.s = seg.sIn + seg.v * (simKw - seg.k0) * STEP;
-    trail.push(...seg.sp.atExt(state.run.s));
-    leadSpeed = seg.v;
+    state.run.s = arcAt(plan, t);
+    trail.push(...plan.sp.atExt(state.run.s));
+    leadSpeed = speedAt(plan, t);
     afterLeader(STEP);
   }
 }
@@ -808,8 +853,10 @@ if (!LOOP) {
     get k() { return loopK; },
     get plan() {
       return {
-        aspect: +plan.aspect.toFixed(4), beatRate: plan.beatRate, events: plan.events,
-        segs: plan.segs.map((s) => ({ name: s.name, k0: s.k0, k1: s.k1, speed: +s.v.toFixed(3), enter: +s.enter.toFixed(3) })),
+        T: LOOP, steps: STEPS, aspect: +plan.aspect.toFixed(4), shot: 'hero (one continuous shot, no cuts)',
+        speedApproach: +plan.v1.toFixed(3), speedHero: +plan.v2.toFixed(3),
+        enter: +plan.enter.toFixed(3), hero: +plan.hero.toFixed(3), leave: +plan.leave.toFixed(3),
+        emitOff: +plan.emitOff.toFixed(3), beatRate: plan.beatRate, events: plan.events,
       };
     },
     pause() { paused = true; },
@@ -821,6 +868,17 @@ if (!LOOP) {
       pipeline.render();
       await renderer.backend.device?.queue.onSubmittedWorkDone();
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    },
+    /** Camera pose at step k (analytic, no seek): { pos, look, fov } with fov the base (16:9) lens. */
+    cameraAt(k) {
+      const c = loopCam(wrapStep(Math.round(k), STEPS) * STEP, plan);
+      return { pos: c.pos, look: c.look, fov: c.fov };
+    },
+    /** Test hook: hide/show the team, harness and stardust (for team-pixel checks). */
+    setTeamVisible(v) {
+      for (const b of allBodies) b.root.visible = v;
+      team.harness.straps.visible = team.harness.bells.visible = v;
+      magicTrail.sprites.visible = magicTrail.ribbonMesh.visible = v;
     },
     /** CPU state (team, camera, gallop, time) at the current step, for exactness checks. */
     state: snapshot,

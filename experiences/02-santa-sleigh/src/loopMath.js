@@ -6,12 +6,12 @@
 export const STEP = 1 / 60;
 export const TAU = Math.PI * 2;
 
-/** ?loop -> period in seconds (0 = off). Bare ?loop = 20 s; clamped to 12-120 s; whole steps. */
+/** ?loop -> period in seconds (0 = off). Bare ?loop = 24 s; clamped to 12-120 s; whole steps. */
 export function parseLoop(search) {
   const q = new URLSearchParams(search);
   if (!q.has('loop')) return 0;
   const v = Number(q.get('loop'));
-  const s = Number.isFinite(v) && v > 0 ? v : 20;
+  const s = Number.isFinite(v) && v > 0 ? v : 24;
   return Math.round(Math.min(120, Math.max(12, s)) / STEP) * STEP;
 }
 

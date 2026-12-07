@@ -7,7 +7,7 @@
 // audio (Chrome's last rendered ~0.3 s differs slightly), so the file loops with no seam.
 // The timeline is calibrated per aspect ratio, so render one WAV per viewport you record.
 //
-//   node scripts/loop-audio.mjs out.wav [--size 540x675] [--loop 20] [--url http://127.0.0.1:5192/] [--check]
+//   node scripts/loop-audio.mjs out.wav [--size 540x675] [--loop 24] [--url http://127.0.0.1:5192/] [--check]
 //
 // --check renders a 4th period and reports how far periods 2 and 3 differ (should be ~1e-4 or less).
 // Needs the dev server running (npm run dev).
@@ -20,7 +20,7 @@ const opt = (name, def) => { const i = args.indexOf(`--${name}`); return i >= 0 
 const VALUED = ['--size', '--loop', '--url'];
 const outPath = resolve(args.find((a, i) => !a.startsWith('--') && !VALUED.includes(args[i - 1])) ?? 'review/loop-audio.wav');
 const [w, h] = opt('size', '540x675').split('x').map(Number);
-const loop = Number(opt('loop', '20'));
+const loop = Number(opt('loop', '24'));
 const base = opt('url', 'http://127.0.0.1:5192/');
 const check = args.includes('--check');
 const SR = 48000;
