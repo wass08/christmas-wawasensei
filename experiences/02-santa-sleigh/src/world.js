@@ -12,6 +12,7 @@ import { buildHouses } from './world/houses.js';
 import { buildPines } from './world/pines.js';
 import { buildPlaza } from './world/plaza.js';
 import { buildChurch } from './world/church.js';
+import { buildGarlandsAndDecor } from './world/garlands.js';
 import { createGroundMap, MAP_BOUNDS } from './world/groundMap.js';
 
 export const MOON_DIR = new THREE.Vector3(0.5, 0.2, -1).normalize();
@@ -73,7 +74,12 @@ export function createWorld({ scene, uTime }) {
     const n = fbm3(positionWorld.mul(vec3(0.025, 0.06, 0.025)).add(vec3(uTime.mul(0.15), 0, uTime.mul(0.05)))).mul(0.6).add(1.0);
     const dens = float(0.0072).mul(exp(max(h, 0.0).mul(-0.06))).mul(n);
     const factor = clamp(float(1).sub(exp(dens.mul(dist).negate())), 0, 1);
-    scene.fogNode = fog(skyColor(viewDir).add(vec3(0.9, 0.45, 0.18).mul(exp(max(h, 0).mul(-0.25))).mul(0.06)), factor);
+    const baseWarmFog = vec3(0.9, 0.45, 0.18).mul(exp(max(h, 0).mul(-0.25))).mul(0.06);
+    // Faint warm golden Christmas-market glow localized over the plaza [5, -30] in the night mist
+    const plazaD = length(positionWorld.xz.sub(vec2(5.0, -30.0)));
+    const plazaGlow = exp(plazaD.mul(plazaD).mul(-0.0022)).mul(exp(max(h, 0.0).mul(-0.085)));
+    const plazaWarmFog = vec3(1.0, 0.56, 0.20).mul(plazaGlow).mul(0.24);
+    scene.fogNode = fog(skyColor(viewDir).add(baseWarmFog).add(plazaWarmFog), factor);
   }
 
   // --------------------------------------------------------------- sky dome
@@ -208,6 +214,7 @@ export function createWorld({ scene, uTime }) {
     village,
     update(t, dt) {
       for (const c of clouds) { c.position.x += c.userData.vx * dt; if (c.position.x > 85) c.position.x -= 170; }
+      village.update(t, dt);
     },
   };
 }
@@ -236,9 +243,9 @@ function buildVillage({ scene, uTime, moonDir }) {
     (u) => [-u * 40 - 12, -6 + Math.sin(u * 5) * 3],
   ];
 
-  // 1. Houses (4 distinct alpine archetypes + eave string lights)
-  const { houses, smokeSpots, lightSpills: houseSpills } = buildHouses({
-    scene, uTime, moonDir, r, groundY, streets, occupied, free,
+  // 1. Houses (4 distinct alpine archetypes, ~35-45% lit windows w/ variety + eave string lights)
+  const { houses, smokeSpots, lightSpills: houseSpills, eaveAnchors } = buildHouses({
+    scene, uTime, moonDir, r, groundY, streets, occupied, free, plazaPos: PLAZA,
   });
 
   // 2. Snowy Alpine Pines (650 instanced drooping firs with gentle sway)
@@ -249,17 +256,42 @@ function buildVillage({ scene, uTime, moonDir }) {
     scene, uTime, churchPos: CHURCH, groundY,
   });
 
-  // 4. Big Christmas Tree & Cozy Plaza
-  const { bigTree, lightSpills: plazaSpills } = buildPlaza({
+  // 4. Big Christmas Tree & Cozy Plaza (4 cycling light programs + pulsing star w/ soft rays)
+  const { bigTree, lightSpills: plazaSpills, update: updatePlaza } = buildPlaza({
     scene, uTime, moonDir, r, groundY, plazaPos: PLAZA,
   });
+
+  // 4b. Festive catenary street garlands, main-street lanterns & lit small front-garden trees
+  const { lightSpills: garlandSpills } = buildGarlandsAndDecor({
+    scene, uTime, moonDir, r, groundY, streets, houses, eaveAnchors,
+    plazaPos: PLAZA, churchPos: CHURCH, occupied, free,
+  });
+
+  // 4c. Subtle soft warm atmospheric haze floating low over the plaza in the night mist
+  {
+    const m = new THREE.SpriteNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const q = uv().sub(0.5).mul(2.0);
+    const rad = length(q.mul(vec2(1.0, 1.35)));
+    const soft = pow(smoothstep(1.0, 0.0, rad), 2.2);
+    const breath = sin(uTime.mul(0.85)).mul(0.08).add(0.95);
+    m.colorNode = vec3(1.0, 0.56, 0.20).mul(breath);
+    m.opacityNode = soft.mul(0.11);
+    const plazaHaze = new THREE.Sprite(m);
+    plazaHaze.position.set(PLAZA[0], groundY(PLAZA[0], PLAZA[1]) + 6.5, PLAZA[1]);
+    plazaHaze.scale.set(28, 17, 1);
+    scene.add(plazaHaze);
+  }
 
   // 5. Bake warm snow light spill & trodden streets texture for terrain
   const groundTex = createGroundMap({
     streets,
     plazaPos: PLAZA,
     churchPos: CHURCH,
-    lightSpills: [...houseSpills, ...churchSpills, ...plazaSpills],
+    lightSpills: [...houseSpills, ...churchSpills, ...plazaSpills, ...garlandSpills],
   });
 
   // 6. A few subtle warm real point lights along key village clusters (total world lights = 7; total scene = 10 <= 12)
@@ -301,6 +333,8 @@ function buildVillage({ scene, uTime, moonDir }) {
     houses,
     bigTree,
     groundTex,
-    update() {},
+    update(t, dt) {
+      updatePlaza(t, dt);
+    },
   };
 }

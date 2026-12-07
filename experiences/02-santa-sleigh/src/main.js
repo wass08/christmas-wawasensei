@@ -4,12 +4,17 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { createWorld } from './world.js';
 import { loadTeam, PAIRS, PAIR_GAP, SLEIGH_D, PAIR_HALF } from './team.js';
 import { Trail, Chaser, PASSES, passSpline, exitSpline } from './flight.js';
+import { CameraRig, responsiveFov } from './fx/cameraRig.js';
+import { createSleighTrail } from './fx/sleighTrail.js';
+import { createSfx } from './sfx.js';
 
 const Q = new URLSearchParams(location.search);
 const SPEED = Math.min(3, Math.max(0.25, parseFloat(Q.get('speed') ?? '1') || 1));
 const ONLY = Q.has('only') ? parseInt(Q.get('only'), 10) % PASSES.length : null;
 let passIdx = ONLY ?? (parseInt(Q.get('pass') ?? '0', 10) || 0) % PASSES.length;
 let lock = ['auto', 'follow'].includes(Q.get('mode')) ? Q.get('mode') : null;
+const CAM_MODE = Q.get('cam') === 'static' ? 'static' : 'cinematic';
+const SFX_DISABLED = Q.get('sfx') === '0';
 
 // ---------------------------------------------------------------------------
 // Renderer / camera
@@ -27,29 +32,35 @@ app.dataset.backend = renderer.backend.isWebGPUBackend ? 'webgpu' : 'webgl2';
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 2000);
-const CAM_POS = new THREE.Vector3(0, 19, 38);
-const CAM_LOOK = new THREE.Vector3(0, 19.5, -20);
+const camRig = new CameraRig({ mode: CAM_MODE });
 const uAspect = uniform(1);
 let aspectW = 1;
+function applyCamera(pos, look, baseFov) {
+  camera.position.set(pos[0], pos[1], pos[2]);
+  const targetFov = responsiveFov(baseFov, camera.aspect);
+  if (Math.abs(camera.fov - targetFov) > 1e-4) {
+    camera.fov = targetFov;
+    camera.updateProjectionMatrix();
+  }
+  camera.lookAt(look[0], look[1], look[2]);
+  camera.updateMatrixWorld();
+}
 function frame() {
   const a = window.innerWidth / window.innerHeight;
   camera.aspect = a;
-  // keep the horizontal field roughly constant on narrow screens
-  camera.fov = a >= 1.6 ? 38 : THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(19)) * 1.6 / a));
-  camera.fov = Math.min(camera.fov, 75);
+  camera.fov = responsiveFov(camRig.fov, a);
   camera.updateProjectionMatrix();
   uAspect.value = a;
   aspectW = Math.max(0.75, Math.min(1.35, a / (16 / 9)));
 }
 frame();
-camera.position.copy(CAM_POS);
-camera.lookAt(CAM_LOOK);
-camera.updateMatrixWorld();
+applyCamera(camRig.pos, camRig.look, camRig.fov);
 
 const uTime = uniform(0);
 const world = createWorld({ scene, uTime });
 const team = await loadTeam(scene);
 const allBodies = [team.rudolph, ...team.pairs.flat(), team.sleigh];
+const magicTrail = createSleighTrail({ scene, uTime, team });
 
 // ---------------------------------------------------------------------------
 // Flight state & whole-team frustum visibility helpers
@@ -115,22 +126,30 @@ function isSpanOffScreen(origin, dir, m = 0.25) {
 }
 
 function startPass(i) {
-  const sp = passSpline(PASSES[i], aspectW, TAIL);
+  const passDef = PASSES[i];
+  // Intentional cinematic shot switch while the entire team is off-screen
+  camRig.snapToShot(passDef.name, 0);
+  applyCamera(camRig.pos, camRig.look, camRig.fov);
+
+  const sp = passSpline(passDef, aspectW, TAIL);
   let startS = 0;
   const p = sp.atExt(0);
-  // Guarantee the whole team starts completely outside the frustum even on extreme aspect ratios
+  // Guarantee the whole team starts completely outside the shot's frustum even on extreme aspect ratios
   let guard = 0;
-  while (!isSpanOffScreen(p, sp.dirIn, 0.25) && guard < 30) {
+  while (!isSpanOffScreen(p, sp.dirIn, 0.25) && guard < 35) {
     startS -= 3;
     sp.atExt(startS, p);
     guard++;
   }
   trail.reset(p[0], p[1], p[2], ...sp.dirIn);
-  state.run = { spline: sp, s: startS, speed: AUTO_SPEED * SPEED };
+  state.run = { name: passDef.name, isExit: false, spline: sp, s: startS, speed: AUTO_SPEED * SPEED };
   state.ff = 1;
   resetTeamPose();
   poseTeam(0, AUTO_SPEED * SPEED);
-  app.dataset.pass = PASSES[i].name;
+  magicTrail.reset();
+  prevCamDist = null;
+  smoothRadialVel = 0;
+  app.dataset.pass = passDef.name;
 }
 function nextPass() { passIdx = ONLY ?? (passIdx + 1) % PASSES.length; startPass(passIdx); }
 
@@ -146,13 +165,21 @@ function setMode(m) {
       const dir = [-side, 0, 0.14];
       const dl = Math.hypot(...dir);
       dir[0] /= dl; dir[1] /= dl; dir[2] /= dl;
-      const p = [side * (halfW * 1.38 + 6), 23, z];
+      const p = [camera.position.x + side * (halfW * 1.38 + 6), 23, z];
+      let guard = 0;
+      while (!isSpanOffScreen(p, dir, 0.25) && guard < 12) {
+        p[0] += side * 4;
+        guard++;
+      }
       trail.reset(p[0], p[1], p[2], ...dir);
       chaser.set(p, dir, 10 * SPEED);
       leadSpeed = 10 * SPEED;
       smoothSpeed = leadSpeed;
       resetTeamPose();
       poseTeam(0, leadSpeed);
+      magicTrail.reset();
+      prevCamDist = null;
+      smoothRadialVel = 0;
     } else {
       // Seamless C1 handoff in-place from current heading and speed
       const v0 = Math.max(leadSpeed, 6.8 * SPEED);
@@ -167,7 +194,7 @@ function setMode(m) {
       app.dataset.pass = 'gap';
     } else {
       const sp = exitSpline([...trail.head], headDir(), aspectW, TAIL);
-      state.run = { spline: sp, s: 0, speed: Math.max(leadSpeed, AUTO_SPEED * SPEED * 0.85) };
+      state.run = { name: 'exit', isExit: true, spline: sp, s: 0, speed: Math.max(leadSpeed, AUTO_SPEED * SPEED * 0.85) };
       state.ff = 1;
       app.dataset.pass = 'exit';
     }
@@ -180,21 +207,21 @@ function setMode(m) {
 // Input: pointer -> smoothly filtered point on a vertical plane in front of the village
 // ---------------------------------------------------------------------------
 const ray = new THREE.Raycaster();
-const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -1);  // z = +1, ~37 m from the camera
+const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -1);  // z = +1, ~35-37 m from the camera
+const _hit = new THREE.Vector3();
+const _ndc2 = new THREE.Vector2();
 function pointerTarget(snap = false) {
   // Keep the target comfortably inside the frame so the whole team stays in shot
-  ray.setFromCamera(
-    new THREE.Vector2(
-      THREE.MathUtils.clamp(state.pointer.x, -0.78, 0.78),
-      THREE.MathUtils.clamp(state.pointer.y, -0.18, 0.56),
-    ),
-    camera,
+  _ndc2.set(
+    THREE.MathUtils.clamp(state.pointer.x, -0.78, 0.78),
+    THREE.MathUtils.clamp(state.pointer.y, -0.18, 0.56),
   );
-  const hit = new THREE.Vector3();
-  if (!ray.ray.intersectPlane(plane, hit)) return;
-  hit.y = THREE.MathUtils.clamp(hit.y, 17.5, 27.5);
-  state.rawTarget.copy(hit);
-  if (snap) state.target.copy(hit);
+  ray.setFromCamera(_ndc2, camera);
+  if (!ray.ray.intersectPlane(plane, _hit)) return;
+  _hit.x = THREE.MathUtils.clamp(_hit.x, -23 * aspectW, 23 * aspectW);
+  _hit.y = THREE.MathUtils.clamp(_hit.y, 17.5, 27.5);
+  state.rawTarget.copy(_hit);
+  if (snap) state.target.copy(_hit);
 }
 let lastClient = null;
 const now = () => performance.now() / 1000;
@@ -218,6 +245,62 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 });
 renderer.domElement.addEventListener('pointerleave', () => { state.pointer.inside = false; });
 
+// ---------------------------------------------------------------------------
+// Procedural soundscape (Web Audio, capture-phase unlock, M mute, ?sfx=0)
+// ---------------------------------------------------------------------------
+const soundBtn = document.querySelector('[data-testid="sound-toggle"]');
+let audioCtx = null;
+let sfx = null;
+let sfxMuted = SFX_DISABLED;
+let prevCamDist = null;
+let smoothRadialVel = 0;
+
+function syncSoundUI() {
+  if (!soundBtn) return;
+  const active = !SFX_DISABLED && !sfxMuted;
+  soundBtn.setAttribute('aria-pressed', String(active));
+}
+function ensureAudio() {
+  if (SFX_DISABLED) return null;
+  if (!audioCtx) {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return null;
+    audioCtx = new AudioCtor();
+    sfx = createSfx(audioCtx);
+    sfx.setMuted(sfxMuted);
+  }
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+  return sfx;
+}
+function unlockAudio() {
+  if (SFX_DISABLED) return;
+  ensureAudio();
+  if (audioCtx && audioCtx.state === 'running') {
+    window.removeEventListener('pointerdown', unlockAudio, { capture: true });
+    window.removeEventListener('keydown', unlockAudio, { capture: true });
+  }
+}
+function toggleMute() {
+  if (SFX_DISABLED) return;
+  sfxMuted = !sfxMuted;
+  if (!sfxMuted) ensureAudio();
+  if (sfx) sfx.setMuted(sfxMuted);
+  syncSoundUI();
+}
+if (!SFX_DISABLED) {
+  // Attempt immediate autoplay (works with --autoplay-policy=no-user-gesture-required & ?ui=0)
+  ensureAudio();
+  window.addEventListener('pointerdown', unlockAudio, { capture: true });
+  window.addEventListener('keydown', unlockAudio, { capture: true });
+}
+soundBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleMute();
+});
+syncSoundUI();
+
 const ui = document.querySelector('[data-testid="mode-switch"]');
 function syncUI() {
   app.dataset.mode = state.mode;
@@ -228,6 +311,7 @@ ui?.addEventListener('click', (e) => { const b = e.target.closest('button'); if 
 addEventListener('keydown', (e) => {
   if (e.key === 'c' || e.key === 'C') { lock = 'auto'; setMode('auto'); syncUI(); }
   if (e.key === 'f' || e.key === 'F') { lock = 'follow'; setMode('follow'); syncUI(); }
+  if (e.key === 'm' || e.key === 'M') { toggleMute(); }
 });
 syncUI();
 
@@ -351,8 +435,9 @@ let t = 0, leadSpeed = AUTO_SPEED * SPEED, smoothSpeed = AUTO_SPEED * SPEED;
 let smoothCadence = THREE.MathUtils.clamp((AUTO_SPEED * SPEED) / 12, 0.55, 1.25) * 0.62;
 let prevVy = 0, prevY = null;
 const IDLE = 4.5, IDLE_OUT = 1.5;
-const camLook = CAM_LOOK.clone(), camPos = CAM_POS.clone();
 const tmp = new THREE.Vector3();
+const _centreArr = [0, 0, 0], _dirArr = [0, 0, 0];
+const _centreVec = new THREE.Vector3(), _sfxNdc = new THREE.Vector3();
 const collar = (d, side) => d.root.localToWorld(tmp.set(side * 0.17, 1.12, 0.62)).clone();
 
 if (state.mode === 'follow') {
@@ -362,13 +447,14 @@ if (state.mode === 'follow') {
   const dir = [-1, 0, 0.14];
   const dl = Math.hypot(...dir);
   dir[0] /= dl; dir[1] /= dl; dir[2] /= dl;
-  const p = [halfW * 1.38 + 6, 23, z];
+  const p = [camera.position.x + halfW * 1.38 + 6, 23, z];
   trail.reset(p[0], p[1], p[2], ...dir);
   chaser.set(p, dir, 10 * SPEED);
   leadSpeed = 10 * SPEED;
   smoothSpeed = leadSpeed;
   resetTeamPose();
   poseTeam(0, leadSpeed);
+  magicTrail.reset();
   app.dataset.pass = 'follow';
 } else {
   startPass(passIdx);
@@ -466,18 +552,61 @@ function step(dt) {
   });
   H.end();
 
-  // camera: a slow handheld drift, and a gentle pan toward the team like an operator would
-  const centre = trail.sample(SLEIGH_D * 0.5);
-  const vis = onScreen(centre, 0.6) ? 1 : 0;
-  tmp.set(...centre);
-  const want = CAM_LOOK.clone().lerp(tmp, 0.14 * vis);
-  camLook.lerp(want, 1 - Math.exp(-dt * 1.2));
-  const px = state.pointer.has ? state.pointer.x : 0, py = state.pointer.has ? state.pointer.y : 0;
-  camPos.set(CAM_POS.x + Math.sin(t * 0.13) * 0.6 + px * 0.8, CAM_POS.y + Math.sin(t * 0.17 + 1) * 0.3 + py * 0.4, CAM_POS.z);
-  camera.position.lerp(camPos, 1 - Math.exp(-dt * 2));
-  camera.lookAt(camLook);
-  camera.updateMatrixWorld();
+  // camera: bespoke cinematic shots in auto mode, lazy non-nauseating framing in follow mode
+  trail.sample(SLEIGH_D * 0.5, _centreArr);
+  trail.tangent(SLEIGH_D * 0.5, _dirArr);
+  const teamVis = onScreen(_centreArr, 0.6);
+  let camKind = 'pass';
+  let shotName = camRig.shotName;
+  let passU = 0;
+  if (state.mode === 'follow') {
+    camKind = 'follow';
+  } else if (state.run && state.run.isExit) {
+    camKind = 'exit';
+  } else if (state.gap > 0 || !state.run) {
+    camKind = 'gap';
+    passU = 1;
+  } else {
+    camKind = 'pass';
+    shotName = state.run.name;
+    passU = THREE.MathUtils.clamp(state.run.s / Math.max(state.run.spline.length, 1e-3), 0, 1);
+  }
+  const cam = camRig.step(dt, {
+    t,
+    kind: camKind,
+    shotName,
+    u: passU,
+    teamCenter: _centreArr,
+    teamDir: _dirArr,
+    teamVisible: teamVis,
+    pointer: state.pointer,
+  });
+  applyCamera(cam.pos, cam.look, cam.fov);
   if (import.meta.env.DEV && window.__camOverride) window.__camOverride(camera, team);
+
+  // GPU magic stardust & runner ribbons (emit only while flying; existing sparks fade on GPU)
+  const isFlying = state.hold <= 0 && (state.mode === 'follow' || Boolean(state.run));
+  magicTrail.update(t, dt, camera, { emit: isFlying });
+
+  // Procedural audio: spatialized gallop-synced bells, wind/whoosh, distant village ambience
+  if (sfx && audioCtx && audioCtx.state === 'running' && !sfxMuted) {
+    _centreVec.set(_centreArr[0], _centreArr[1], _centreArr[2]);
+    const dist = camera.position.distanceTo(_centreVec);
+    const rawRadVel = prevCamDist === null ? 0 : (prevCamDist - dist) / Math.max(dt, 1e-3);
+    prevCamDist = dist;
+    smoothRadialVel += (THREE.MathUtils.clamp(rawRadVel, -30, 30) - smoothRadialVel) * (1 - Math.exp(-dt * 6));
+    _sfxNdc.copy(_centreVec).project(camera);
+    const sx = Number.isFinite(_sfxNdc.x) ? _sfxNdc.x : 0;
+    sfx.step(dt, {
+      distance: dist,
+      screenX: sx,
+      speed: isFlying ? smoothSpeed : 0,
+      radialVel: isFlying ? smoothRadialVel : 0,
+      cadence: smoothCadence,
+      onScreen: teamVis && isFlying,
+    });
+  }
+
   world.update(t, dt);
 }
 
@@ -501,4 +630,4 @@ await Promise.all([
 app.dataset.ready = 'true';
 document.body.classList.add('ready');
 
-if (import.meta.env.DEV) window.__sleigh = { state, trail, chaser, team, world, setMode, scene, camera, renderer, THREE };
+if (import.meta.env.DEV) window.__sleigh = { state, trail, chaser, team, world, camRig, magicTrail, get sfx() { return sfx; }, setMode, scene, camera, renderer, THREE };

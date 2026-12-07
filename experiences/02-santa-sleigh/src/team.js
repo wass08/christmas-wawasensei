@@ -13,7 +13,11 @@ export const PAIR_GAP = 2.45;
 export const PAIRS = 4;
 export const SLEIGH_D = PAIRS * PAIR_GAP + 2.9;
 export const PAIR_HALF = 0.62;
-export const NOSE = new THREE.Vector3(0, 1.17, 1.19);   // muzzle tip in reindeer root space (rest pose)      // lateral offset of each reindeer in a pair
+export const NOSE = new THREE.Vector3(0, 1.17, 1.19);   // muzzle tip in reindeer root space (rest pose)
+export const HOOF_OFFSETS = [
+  new THREE.Vector3(-0.14, 0.12, -0.42),
+  new THREE.Vector3(0.14, 0.12, -0.42),
+];
 
 // moonlight rim: brightens grazing-angle normals (the silhouette edge) in a cool tone
 const fresnel = () => pow(float(1).sub(max(dot(normalView, positionViewDirection), 0)), 3.0);
@@ -95,6 +99,16 @@ export async function loadTeam(scene) {
   sl.position.y = 0.8;                // model's front is +Z like ours; runners sit at y = 0
   const body = new THREE.Group(); body.add(sl);
   sleigh.root.add(body); sleigh.body = body;
+  // Measure runner tips in sleigh.body local space so magic trails emit cleanly from both runners
+  body.updateMatrixWorld(true);
+  const slBox = new THREE.Box3().setFromObject(sl);
+  const rx = Math.max(0.45, Math.min(0.85, (slBox.max.x - slBox.min.x) * 0.42));
+  const ry = Number.isFinite(slBox.min.y) ? slBox.min.y + 0.08 : 0.08;
+  const rz = Number.isFinite(slBox.min.z) ? slBox.min.z * 0.80 : -1.05;
+  sleigh.runners = [
+    new THREE.Vector3(-rx, ry, rz),
+    new THREE.Vector3(rx, ry, rz),
+  ];
 
   // two warm lanterns on the front rail
   const lanternMat = new THREE.MeshBasicNodeMaterial(); lanternMat.colorNode = vec3(1.0, 0.62, 0.25).mul(4.0);

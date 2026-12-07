@@ -8,13 +8,15 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // 0 = plaster wall (modulated by per-instance wall tint)
 // 1 = dark weathered timber / roof deck / iron / foliage
 // 2 = snow (cool moonlit snow with subtle sparkle & drift)
-// 3 = painted accent (shutters, doors, bows)
+// 3 = painted accent (shutters, doors)
 // 4 = alpine stone / brick masonry
+// 5 = untinted festive trim (wreath evergreen, crimson bows)
 export const MAT_PLASTER = 0;
 export const MAT_TIMBER = 1;
 export const MAT_SNOW = 2;
 export const MAT_ACCENT = 3;
 export const MAT_STONE = 4;
+export const MAT_FESTIVE = 5;
 
 export function tagGeo(geo, rgb, matId = MAT_TIMBER) {
   const g = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -383,13 +385,29 @@ export function buildDoorParts({
   fanG.setAttribute('aPane', new THREE.Float32BufferAttribute(fPane, 2));
   localGlass.push(fanG);
 
-  // Festive Christmas wreath on the door
+  // Festive Christmas wreath on the door (evergreen ring + rich crimson bow + tiny lit fairy pips)
   if (hasWreath) {
-    const wreath = new THREE.TorusGeometry(0.21, 0.062, 5, 10);
-    wreath.translate(0, doorH * 0.54, 0.115);
-    localStruct.push(tagGeo(wreath, [0.04, 0.14, 0.06], MAT_TIMBER));
-    // Crimson ribbon bow at bottom of wreath
-    localStruct.push(makeBox(0.13, 0.08, 0.05, 0, doorH * 0.54 - 0.2, 0.14, [0.55, 0.06, 0.05], MAT_ACCENT));
+    const wy = doorH * 0.54;
+    const wreath = new THREE.TorusGeometry(0.22, 0.068, 5, 10);
+    wreath.translate(0, wy, 0.118);
+    localStruct.push(tagGeo(wreath, [0.04, 0.22, 0.08], MAT_FESTIVE));
+    // Rich crimson ribbon bow + two hanging tails at top/bottom of wreath
+    localStruct.push(makeBox(0.18, 0.085, 0.055, 0, wy - 0.21, 0.145, [0.78, 0.07, 0.06], MAT_FESTIVE));
+    localStruct.push(makeBox(0.05, 0.15, 0.035, -0.05, wy - 0.30, 0.14, [0.72, 0.06, 0.05], MAT_FESTIVE, 0, 0, 0.22));
+    localStruct.push(makeBox(0.05, 0.15, 0.035, 0.05, wy - 0.30, 0.14, [0.72, 0.06, 0.05], MAT_FESTIVE, 0, 0, -0.22));
+    // 4 tiny warm fairy-light pips tucked around the wreath (paneType = 3)
+    const pipAngles = [0.4, 1.9, 3.5, 5.1];
+    for (let k = 0; k < pipAngles.length; k++) {
+      const a = pipAngles[k];
+      const pip = new THREE.BoxGeometry(0.048, 0.048, 0.048);
+      pip.translate(Math.cos(a) * 0.22, wy + Math.sin(a) * 0.22, 0.165);
+      const pg = pip.toNonIndexed();
+      const pc = pg.attributes.position.count;
+      const pPane = new Float32Array(pc * 2);
+      for (let i = 0; i < pc; i++) { pPane[i * 2] = paneId + 0.11 * (k + 1); pPane[i * 2 + 1] = 3; }
+      pg.setAttribute('aPane', new THREE.Float32BufferAttribute(pPane, 2));
+      localGlass.push(pg);
+    }
   }
 
   // Porch canopy with snow cushion & timber brackets
