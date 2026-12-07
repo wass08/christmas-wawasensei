@@ -44,74 +44,157 @@ function frame() {
 frame();
 camera.position.copy(CAM_POS);
 camera.lookAt(CAM_LOOK);
+camera.updateMatrixWorld();
 
 const uTime = uniform(0);
 const world = createWorld({ scene, uTime });
 const team = await loadTeam(scene);
+const allBodies = [team.rudolph, ...team.pairs.flat(), team.sleigh];
 
 // ---------------------------------------------------------------------------
-// Flight state
+// Flight state & whole-team frustum visibility helpers
 // ---------------------------------------------------------------------------
 const TAIL = SLEIGH_D + 4;
-const trail = new Trail(TAIL + 4);
+const trail = new Trail(TAIL + 6);
 const chaser = new Chaser();
 const AUTO_SPEED = 7.5;
 const state = {
   mode: lock === 'follow' ? 'follow' : 'auto',
-  run: null, gap: 0, ff: 1,
+  run: null, gap: 0, ff: 1, hold: 0,
   pointer: { x: 0, y: 0, has: false, last: -1e9, inside: true },
-  target: new THREE.Vector3(0, 22, -6),
+  rawTarget: new THREE.Vector3(0, 22, -2),
+  target: new THREE.Vector3(0, 22, -2),
 };
+
+const headDir = () => trail.tangent(0);
+const _view = new THREE.Vector3();
+const _ndc = new THREE.Vector3();
+const _visSample = [0, 0, 0];
+
+function onScreen(p, m = 0.15) {
+  _view.set(p[0], p[1], p[2]).applyMatrix4(camera.matrixWorldInverse);
+  if (_view.z > 0.5) return false;
+  if (_view.z >= -0.1) return Math.hypot(_view.x, _view.y) < 3.0;
+  _ndc.copy(_view).applyMatrix4(camera.projectionMatrix);
+  return _ndc.z >= -1 && _ndc.z <= 1 && Math.abs(_ndc.x) < 1 + m && Math.abs(_ndc.y) < 1 + m;
+}
+
+function isTeamOnScreen(m = 0.15) {
+  camera.updateMatrixWorld();
+  for (let d = 0; d <= SLEIGH_D + 2; d += 2) {
+    trail.sample(d, _visSample);
+    if (onScreen(_visSample, m)) return true;
+  }
+  for (const b of allBodies) {
+    const pos = b.root.position;
+    if (onScreen([pos.x, pos.y, pos.z], m)) return true;
+  }
+  return false;
+}
+const isTeamOffScreen = (m = 0.15) => !isTeamOnScreen(m);
+
+function resetTeamPose() {
+  for (const b of allBodies) {
+    b.init = false;
+    b.bank = 0;
+    if (b.ox !== undefined) { b.ox = 0; b.oy = 0; b.vx = 0; b.vy = 0; }
+  }
+  prevY = null;
+  prevVy = 0;
+}
+
+function isSpanOffScreen(origin, dir, m = 0.25) {
+  camera.updateMatrixWorld();
+  for (let d = 0; d <= SLEIGH_D + 2; d += 2) {
+    const px = origin[0] - dir[0] * d;
+    const py = origin[1] - dir[1] * d;
+    const pz = origin[2] - dir[2] * d;
+    if (onScreen([px, py, pz], m)) return false;
+  }
+  return true;
+}
 
 function startPass(i) {
   const sp = passSpline(PASSES[i], aspectW, TAIL);
-  const p = sp.at(0);
+  let startS = 0;
+  const p = sp.atExt(0);
+  // Guarantee the whole team starts completely outside the frustum even on extreme aspect ratios
+  let guard = 0;
+  while (!isSpanOffScreen(p, sp.dirIn, 0.25) && guard < 30) {
+    startS -= 3;
+    sp.atExt(startS, p);
+    guard++;
+  }
   trail.reset(p[0], p[1], p[2], ...sp.dirIn);
-  state.run = { spline: sp, s: 0 };
+  state.run = { spline: sp, s: startS, speed: AUTO_SPEED * SPEED };
+  state.ff = 1;
+  resetTeamPose();
+  poseTeam(0, AUTO_SPEED * SPEED);
   app.dataset.pass = PASSES[i].name;
 }
 function nextPass() { passIdx = ONLY ?? (passIdx + 1) % PASSES.length; startPass(passIdx); }
-startPass(passIdx);
-state.run.s = 0;
-state.hold = 0.6;   // seconds of establishing shot before the first pass moves
-
-const headDir = () => { const a = trail.sample(0), b = trail.sample(0.6); const d = a.map((v, i) => v - b[i]); const l = Math.hypot(...d) || 1; return d.map((v) => v / l); };
-const _ndc = new THREE.Vector3();
-function onScreen(p, m = 0.1) { _ndc.set(...p).project(camera); return _ndc.z < 1 && Math.abs(_ndc.x) < 1 + m && Math.abs(_ndc.y) < 1 + m; }
 
 function setMode(m) {
   if (m === state.mode) return;
   if (m === 'follow') {
-    if (!state.run || state.gap > 0 || !onScreen(trail.head, 0.3)) {
-      // team is away: bring it in from the side nearest the pointer
+    if (!state.run || state.gap > 0 || isTeamOffScreen(0.25)) {
+      // Whole team is off-screen: bring it in cleanly from well outside the side nearest the pointer
       const side = state.pointer.x < 0 ? -1 : 1;
-      const p = [side * 34 * aspectW, 23, -14];
-      trail.reset(...p, -side, 0, 0.15);
-      chaser.set(p, [-side, 0, 0.15], 12);
+      const z = -14;
+      const dz = Math.max(camera.position.z - z, 10);
+      const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * camera.aspect * dz;
+      const dir = [-side, 0, 0.14];
+      const dl = Math.hypot(...dir);
+      dir[0] /= dl; dir[1] /= dl; dir[2] /= dl;
+      const p = [side * (halfW * 1.38 + 6), 23, z];
+      trail.reset(p[0], p[1], p[2], ...dir);
+      chaser.set(p, dir, 10 * SPEED);
+      leadSpeed = 10 * SPEED;
+      smoothSpeed = leadSpeed;
+      resetTeamPose();
+      poseTeam(0, leadSpeed);
     } else {
-      chaser.set(trail.head, headDir(), AUTO_SPEED * SPEED);
+      // Seamless C1 handoff in-place from current heading and speed
+      const v0 = Math.max(leadSpeed, 6.8 * SPEED);
+      chaser.set(trail.head, headDir(), v0);
     }
-    state.run = null; state.gap = 0;
+    state.run = null; state.gap = 0; state.hold = 0; state.ff = 1;
+    pointerTarget(true);
   } else {
-    state.run = { spline: exitSpline([...trail.head], headDir(), aspectW, TAIL), s: 0 };
-    app.dataset.pass = 'exit';
+    if (isTeamOffScreen(0.25)) {
+      state.run = null;
+      state.gap = 0.25;
+      app.dataset.pass = 'gap';
+    } else {
+      const sp = exitSpline([...trail.head], headDir(), aspectW, TAIL);
+      state.run = { spline: sp, s: 0, speed: Math.max(leadSpeed, AUTO_SPEED * SPEED * 0.85) };
+      state.ff = 1;
+      app.dataset.pass = 'exit';
+    }
   }
   state.mode = m;
   syncUI();
 }
 
 // ---------------------------------------------------------------------------
-// Input: pointer -> point on a vertical plane in front of the village
+// Input: pointer -> smoothly filtered point on a vertical plane in front of the village
 // ---------------------------------------------------------------------------
 const ray = new THREE.Raycaster();
-const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -3);  // z = +3, ~35 m from the camera
-function pointerTarget() {
-  // keep the target inside a comfortable part of the frame so the whole team stays in shot
-  ray.setFromCamera(new THREE.Vector2(THREE.MathUtils.clamp(state.pointer.x, -0.85, 0.85), THREE.MathUtils.clamp(state.pointer.y, -0.3, 0.62)), camera);
+const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -1);  // z = +1, ~37 m from the camera
+function pointerTarget(snap = false) {
+  // Keep the target comfortably inside the frame so the whole team stays in shot
+  ray.setFromCamera(
+    new THREE.Vector2(
+      THREE.MathUtils.clamp(state.pointer.x, -0.78, 0.78),
+      THREE.MathUtils.clamp(state.pointer.y, -0.18, 0.56),
+    ),
+    camera,
+  );
   const hit = new THREE.Vector3();
   if (!ray.ray.intersectPlane(plane, hit)) return;
-  hit.y = Math.max(hit.y, 16);
-  state.target.copy(hit);
+  hit.y = THREE.MathUtils.clamp(hit.y, 17.5, 27.5);
+  state.rawTarget.copy(hit);
+  if (snap) state.target.copy(hit);
 }
 let lastClient = null;
 const now = () => performance.now() / 1000;
@@ -149,32 +232,94 @@ addEventListener('keydown', (e) => {
 syncUI();
 
 // ---------------------------------------------------------------------------
-// Pose a body from the trail: position, heading, pitch and a bank into turns
+// Pose a body from the smooth C1 trail: reference-up frame + low-pass, rate-limited bank
 // ---------------------------------------------------------------------------
-const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
-const _a = [0, 0, 0], _b = [0, 0, 0], _c = [0, 0, 0];
-const _f = new THREE.Vector3(), _up = new THREE.Vector3(), _r = new THREE.Vector3(), _acc = new THREE.Vector3(), _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
-const G = 14;
-function frameAt(d, half, speed) {
-  trail.sample(Math.max(0, d - half), _a); trail.sample(d, _b); trail.sample(d + half, _c);
-  _f.set(_a[0] - _c[0], _a[1] - _c[1], _a[2] - _c[2]).normalize();
-  // centripetal acceleration ~ curvature * v^2 -> bank angle like a real turn
-  _acc.set(_a[0] - 2 * _b[0] + _c[0], _a[1] - 2 * _b[1] + _c[1], _a[2] - 2 * _b[2] + _c[2]).multiplyScalar(speed * speed / (half * half));
-  _acc.addScaledVector(_f, -_acc.dot(_f));
-  _up.set(0, G, 0).add(_acc.clampLength(0, G * 1.4)).normalize();
-  _r.crossVectors(_up, _f).normalize();
-  _up.crossVectors(_f, _r);
-  _m.makeBasis(_r, _up, _f);
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const MAX_BANK = THREE.MathUtils.degToRad(34);
+const MAX_BANK_RATE = 1.15;    // rad/s (~66 deg/s)
+const G_BANK = 16.0;
+const _posArr = [0, 0, 0], _tanArr = [0, 0, 0], _curvArr = [0, 0, 0];
+const _pos = new THREE.Vector3(), _f = new THREE.Vector3();
+const _r0 = new THREE.Vector3(), _u0 = new THREE.Vector3();
+const _r = new THREE.Vector3(), _u = new THREE.Vector3();
+const _sr = new THREE.Vector3(), _su = new THREE.Vector3();
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
+
+function place(body, d, span, speed, dt, lateral = 0, secondary = false) {
+  trail.sample(d, _posArr);
+  trail.tangent(d, _tanArr);
+  trail.curvature(d, span, _curvArr);
+
+  _pos.set(_posArr[0], _posArr[1], _posArr[2]);
+  _f.set(_tanArr[0], _tanArr[1], _tanArr[2]).normalize();
+
+  // Level reference-up frame with parallel-transport fallback if ever near vertical
+  _r0.crossVectors(WORLD_UP, _f);
+  if (_r0.lengthSq() < 1e-4) {
+    _r0.copy(body.prevRight).addScaledVector(_f, -body.prevRight.dot(_f));
+    if (_r0.lengthSq() < 1e-4) _r0.set(1, 0, 0);
+  }
+  _r0.normalize();
+  _u0.crossVectors(_f, _r0).normalize();
+
+  // Bank strictly from horizontal/lateral curvature so pitch-downs can never flip roll
+  const latCurv = _curvArr[0] * _r0.x + _curvArr[1] * _r0.y + _curvArr[2] * _r0.z;
+  const targetBank = THREE.MathUtils.clamp(Math.atan2(latCurv * speed * speed, G_BANK), -MAX_BANK, MAX_BANK);
+
+  if (!body.init || dt <= 0) {
+    body.bank = targetBank;
+  } else {
+    const desired = body.bank + (targetBank - body.bank) * (1 - Math.exp(-dt * 4.5));
+    const maxStep = MAX_BANK_RATE * dt;
+    body.bank += THREE.MathUtils.clamp(desired - body.bank, -maxStep, maxStep);
+  }
+
+  const cb = Math.cos(body.bank), sb = Math.sin(body.bank);
+  _r.copy(_r0).multiplyScalar(cb).addScaledVector(_u0, -sb);
+  _u.copy(_u0).multiplyScalar(cb).addScaledVector(_r0, sb);
+  _m.makeBasis(_r, _u, _f);
   _q.setFromRotationMatrix(_m);
-  return { pos: V(_b), q: _q.clone(), right: _r.clone() };
-}
-function place(body, d, half, speed, dt, lateral = 0) {
-  const fr = frameAt(d, half, speed);
-  if (!body.init) { body.q.copy(fr.q); body.init = true; }
-  body.q.slerp(fr.q, 1 - Math.exp(-dt * 9));
+
+  if (!body.init || dt <= 0) {
+    body.q.copy(_q);
+    body.prevRight.copy(_r0);
+    body.init = true;
+  } else {
+    body.q.slerp(_q, 1 - Math.exp(-dt * 12));
+    body.prevRight.copy(_r0);
+  }
   body.root.quaternion.copy(body.q);
-  body.root.position.copy(fr.pos).addScaledVector(fr.right, lateral);
-  return fr;
+
+  // Derive lateral/vertical offset axes from smoothed body.q so offsets never snap
+  _sr.set(1, 0, 0).applyQuaternion(body.q);
+  _su.set(0, 1, 0).applyQuaternion(body.q);
+
+  let ox = 0, oy = 0;
+  if (secondary && dt > 0) {
+    const ph = body.phase * Math.PI * 2;
+    const tgtX = THREE.MathUtils.clamp(-body.bank * 0.055 + Math.sin(t * 2.1 + ph) * 0.018, -0.055, 0.055);
+    const tgtY = Math.sin(t * 3.4 + ph) * 0.032;
+    const k = 22, c = 8.5;
+    body.vx += ((tgtX - body.ox) * k - body.vx * c) * dt;
+    body.vy += ((tgtY - body.oy) * k - body.vy * c) * dt;
+    body.ox = THREE.MathUtils.clamp(body.ox + body.vx * dt, -0.065, 0.065);
+    body.oy = THREE.MathUtils.clamp(body.oy + body.vy * dt, -0.055, 0.055);
+    ox = body.ox;
+    oy = body.oy;
+  }
+
+  body.root.position.copy(_pos).addScaledVector(_sr, lateral + ox).addScaledVector(_su, oy);
+  return _pos;
+}
+
+function poseTeam(dt, speed) {
+  place(team.rudolph, 0, 1.0, speed, dt, 0, true);
+  team.pairs.forEach(([l, r], k) => {
+    const d = (k + 1) * PAIR_GAP;
+    place(l, d, 1.0, speed, dt, -PAIR_HALF, true);
+    place(r, d + 0.12, 1.0, speed, dt, PAIR_HALF, true);
+  });
+  return place(team.sleigh, SLEIGH_D, 1.4, speed, dt, 0, false).clone();
 }
 
 // ---------------------------------------------------------------------------
@@ -202,12 +347,33 @@ const glow = bloom(sceneColor, 0.55, 0.45, 0.85);
 // Loop
 // ---------------------------------------------------------------------------
 const clock = new THREE.Clock();
-let t = 0, leadSpeed = AUTO_SPEED, prevVy = 0, prevY = null;
+let t = 0, leadSpeed = AUTO_SPEED * SPEED, smoothSpeed = AUTO_SPEED * SPEED;
+let smoothCadence = THREE.MathUtils.clamp((AUTO_SPEED * SPEED) / 12, 0.55, 1.25) * 0.62;
+let prevVy = 0, prevY = null;
 const IDLE = 4.5, IDLE_OUT = 1.5;
 const camLook = CAM_LOOK.clone(), camPos = CAM_POS.clone();
 const tmp = new THREE.Vector3();
-const hook = new THREE.Vector3(), handL = new THREE.Vector3(), handR = new THREE.Vector3();
 const collar = (d, side) => d.root.localToWorld(tmp.set(side * 0.17, 1.12, 0.62)).clone();
+
+if (state.mode === 'follow') {
+  const z = -14;
+  const dz = Math.max(camera.position.z - z, 10);
+  const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * camera.aspect * dz;
+  const dir = [-1, 0, 0.14];
+  const dl = Math.hypot(...dir);
+  dir[0] /= dl; dir[1] /= dl; dir[2] /= dl;
+  const p = [halfW * 1.38 + 6, 23, z];
+  trail.reset(p[0], p[1], p[2], ...dir);
+  chaser.set(p, dir, 10 * SPEED);
+  leadSpeed = 10 * SPEED;
+  smoothSpeed = leadSpeed;
+  resetTeamPose();
+  poseTeam(0, leadSpeed);
+  app.dataset.pass = 'follow';
+} else {
+  startPass(passIdx);
+  state.hold = 0.6;   // seconds of establishing shot before the first pass moves
+}
 
 function step(dt) {
   t += dt;
@@ -218,35 +384,51 @@ function step(dt) {
     if (idle > IDLE || (!state.pointer.inside && idle > IDLE_OUT)) setMode('auto');
   }
   if (state.mode === 'follow') {
-    pointerTarget();
-    chaser.step(dt, state.target.toArray(), { minSpeed: 6.5 * SPEED, maxSpeed: 16 * SPEED, maxTurn: 1.6, floor: 15 });
+    pointerTarget(false);
+    state.target.lerp(state.rawTarget, 1 - Math.exp(-dt * 3.8));
+    chaser.step(dt, state.target.toArray(), {
+      minSpeed: 6.8 * SPEED,
+      maxSpeed: 15 * SPEED,
+      maxTurn: 1.35,
+      minRadius: 6.2,
+      maxLatAccel: 12.5,
+      floor: 15.5,
+      ceiling: 30,
+    });
     trail.push(...chaser.p);
     leadSpeed = chaser.speed;
   } else if (state.hold > 0) {
     state.hold -= dt;
   } else if (state.gap > 0) {
     state.gap -= dt;
-    if (state.gap <= 0) nextPass();
+    if (state.gap <= 0 && isTeamOffScreen(0.18)) nextPass();
   } else if (state.run) {
-    // no dead air: while the whole team is off-screen (entering/leaving), fast-forward
-    const away = !onScreen(trail.head, 0.15) && !onScreen(trail.sample(SLEIGH_D), 0.15) && !onScreen(trail.sample(SLEIGH_D * 0.5), 0.15);
-    state.ff += ((away ? 3.2 : 1) - state.ff) * (1 - Math.exp(-dt * 6));
-    const v = AUTO_SPEED * SPEED;
-    state.run.s += v * state.ff * dt; leadSpeed = v;
-    trail.push(...state.run.spline.at(state.run.s));
-    if (state.run.s >= state.run.spline.length) { state.run = null; state.gap = 0.7; app.dataset.pass = 'gap'; }
+    // Smoothly blend exit speed toward AUTO_SPEED
+    const targetV = AUTO_SPEED * SPEED;
+    state.run.speed += (targetV - state.run.speed) * (1 - Math.exp(-dt * 2.2));
+    // Fast-forward ONLY while the entire team is far outside the frustum; always 1.0 before entering view
+    const farAway = isTeamOffScreen(0.45);
+    const targetFF = farAway ? 2.0 : 1.0;
+    state.ff += (targetFF - state.ff) * (1 - Math.exp(-dt * (farAway ? 4 : 18)));
+    if (!isTeamOffScreen(0.18)) state.ff = 1;
+    state.run.s += state.run.speed * state.ff * dt;
+    leadSpeed = state.run.speed;
+    trail.push(...state.run.spline.atExt(state.run.s));
+    if (state.run.s >= state.run.spline.length && (isTeamOffScreen(0.20) || state.run.s > state.run.spline.length + 120)) {
+      state.run = null;
+      state.gap = 0.6;
+      state.ff = 1;
+      app.dataset.pass = 'gap';
+    }
   }
 
-  // reindeer: gallop cadence follows airspeed
-  const cadence = THREE.MathUtils.clamp(leadSpeed / 12, 0.55, 1.25) * 0.62;
-  place(team.rudolph, 0, 0.9, leadSpeed, dt);
-  team.pairs.forEach(([l, r], k) => {
-    const d = (k + 1) * PAIR_GAP;
-    place(l, d, 0.9, leadSpeed, dt, -PAIR_HALF);
-    place(r, d + 0.12, 0.9, leadSpeed, dt, PAIR_HALF);
-  });
-  for (const d of team.deer) d.mixer.update(dt * cadence);
-  const sf = place(team.sleigh, SLEIGH_D, 1.4, leadSpeed, dt);
+  // Smooth airspeed and gallop cadence (never rewinds or pops)
+  smoothSpeed += (leadSpeed - smoothSpeed) * (1 - Math.exp(-dt * 4));
+  const targetCadence = THREE.MathUtils.clamp(smoothSpeed / 12, 0.55, 1.25) * 0.62;
+  smoothCadence += (targetCadence - smoothCadence) * (1 - Math.exp(-dt * 3.5));
+
+  const sleighPos = poseTeam(dt, smoothSpeed);
+  for (const d of team.deer) d.mixer.update(dt * Math.max(smoothCadence, 0.25));
 
   // sleigh + Santa secondary motion
   const S = team.santa, sl = team.sleigh;
@@ -254,14 +436,14 @@ function step(dt) {
   sl.body.rotation.x = 0.025 * Math.sin(t * 1.3 + 0.6);
   S.torso.position.y = 0.025 * Math.sin(t * 4.1 + 1);
   S.head.rotation.y = 0.12 * Math.sin(t * 0.6);
-  const vy = prevY === null ? 0 : (sf.pos.y - prevY) / Math.max(dt, 1e-3); prevY = sf.pos.y;
+  const vy = prevY === null ? 0 : (sleighPos.y - prevY) / Math.max(dt, 1e-3); prevY = sleighPos.y;
   const acc = THREE.MathUtils.clamp((vy - prevVy) / Math.max(dt, 1e-3), -60, 60); prevVy = vy;
   S.pomV += (-70 * S.pomA - 5 * S.pomV - acc * 0.06) * dt; S.pomA += S.pomV * dt;
   S.hat.rotation.x = THREE.MathUtils.clamp(S.pomA, -0.6, 0.6) + 0.05 * Math.sin(t * 3);
   S.arms.forEach(({ sh }, i) => { sh.rotation.x = 0.08 * Math.sin(t * 2.6 + i * 0.5); });
   if (team.rudolph.pulse) team.rudolph.pulse.value = 1 + 0.2 * Math.sin(t * 3.3) + 0.08 * Math.sin(t * 8.1);
 
-  scene.updateMatrixWorld();
+  scene.updateMatrixWorld(true);
   // harness: two traces from the sleigh front through each pair, to Rudolph; reins from Santa
   const H = team.harness; H.begin();
   const hooks = [-1, 1].map((s) => sl.body.localToWorld(new THREE.Vector3(s * 0.45, 0.55, 1.45)));
@@ -294,6 +476,7 @@ function step(dt) {
   camPos.set(CAM_POS.x + Math.sin(t * 0.13) * 0.6 + px * 0.8, CAM_POS.y + Math.sin(t * 0.17 + 1) * 0.3 + py * 0.4, CAM_POS.z);
   camera.position.lerp(camPos, 1 - Math.exp(-dt * 2));
   camera.lookAt(camLook);
+  camera.updateMatrixWorld();
   if (import.meta.env.DEV && window.__camOverride) window.__camOverride(camera, team);
   world.update(t, dt);
 }

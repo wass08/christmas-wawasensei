@@ -52,7 +52,13 @@ export async function loadTeam(scene) {
     const mixer = new THREE.AnimationMixer(model);
     const act = mixer.clipAction(gallop); act.play(); act.time = phase * gallop.duration;
     const head = model.getObjectByName('Head');
-    const d = { root, model, mixer, act, head, q: new THREE.Quaternion(), init: false };
+    const d = {
+      root, model, mixer, act, head, phase,
+      q: new THREE.Quaternion(),
+      prevRight: new THREE.Vector3(1, 0, 0),
+      bank: 0, ox: 0, oy: 0, vx: 0, vy: 0,
+      init: false,
+    };
     if (rudolph) {
       // glowing nose at the muzzle tip (bone space, found by eye) + a small red light
       // place it in root space at the muzzle (rest pose), then re-parent to the head bone
@@ -76,7 +82,13 @@ export async function loadTeam(scene) {
   for (let k = 1; k <= PAIRS; k++) pairs.push([makeDeer((k * 0.23) % 1), makeDeer((k * 0.23 + 0.41) % 1)]);
 
   // ---------------------------------------------------------------- sleigh
-  const sleigh = { root: new THREE.Group(), q: new THREE.Quaternion(), init: false };
+  const sleigh = {
+    root: new THREE.Group(),
+    q: new THREE.Quaternion(),
+    prevRight: new THREE.Vector3(1, 0, 0),
+    bank: 0,
+    init: false,
+  };
   const sl = sleighG.scene;
   sl.traverse((o) => { if (o.isMesh) { o.material = rimMaterial(o.material, { dim: 0.62, rim: 0.4 }); o.frustumCulled = false; } });
   sl.scale.setScalar(SLEIGH_SCALE);
@@ -105,6 +117,8 @@ export async function loadTeam(scene) {
   const sack = buildSack();
   sack.position.set(-0.3, 1.35, -0.62); sack.scale.setScalar(0.62); sack.rotation.set(-0.25, 0.4, 0.15);
   body.add(sack);
+  // Pre-compile all sleigh/Santa/lantern pipelines upfront (avoid mid-flight stall when entering view)
+  sleigh.root.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
   scene.add(sleigh.root);
 
   // ---------------------------------------------------------------- harness
@@ -193,18 +207,22 @@ class Harness {
   begin() { this.n = 0; this.nb = 0; }
   // rope from a to b (Vector3), sagging; radius r
   rope(a, b, r, sag = 0.08, sub = 6) {
-    let prev = a.clone();
     const L = a.distanceTo(b);
+    if (L < 1e-4) return;
+    this.B.copy(a);
     for (let j = 1; j <= sub; j++) {
       const t = j / sub;
-      const p = this.A.copy(a).lerp(b, t); p.y -= Math.sin(Math.PI * t) * sag * L;
-      this.seg(prev, p, r); prev = p.clone();
+      this.A.copy(a).lerp(b, t);
+      this.A.y -= Math.sin(Math.PI * t) * sag * L;
+      this.seg(this.B, this.A, r);
+      this.B.copy(this.A);
     }
   }
   seg(a, b, r) {
     if (this.n >= this.max) return;
     const d = this.D.subVectors(b, a), len = d.length();
-    this.Q.setFromUnitVectors(this.Y, d.multiplyScalar(1 / (len || 1)));
+    if (len < 1e-5) return;
+    this.Q.setFromUnitVectors(this.Y, d.multiplyScalar(1 / len));
     this.M.compose(a, this.Q, this.S.set(r, len, r));
     this.straps.setMatrixAt(this.n++, this.M);
   }
