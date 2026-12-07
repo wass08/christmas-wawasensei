@@ -84,6 +84,10 @@
     .sound-wrap button:focus-visible { outline: 1px solid rgba(217, 184, 120, 0.6); outline-offset: 1px; }
     .sound-wrap svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
     .sound-wrap button[aria-pressed="false"] .snd-wave { opacity: 0.22; }
+    /* Narrow screens: a centred pill would cover the title's "#2"; stack it under the mode switch. */
+    @media (max-width: 600px) {
+      .sound-wrap { left: auto; right: max(3.2vmin, 18px); bottom: auto; top: calc(max(3.2vmin, 18px) + 40px); transform: none; }
+    }
     html.no-ui .modes, html.xmas-no-ui .modes,
     html.no-ui .sound-wrap, html.xmas-no-ui .sound-wrap { display: none !important; }
   </style>

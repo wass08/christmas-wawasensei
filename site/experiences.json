@@ -14,6 +14,7 @@
     "number": "#2",
     "name": "Christmas Experience",
     "subtitle": "Santa's sleigh over a foggy, lit village. Move your mouse and the team follows.",
-    "thumb": "thumbs/02-santa-sleigh.jpg"
+    "thumb": "thumbs/02-santa-sleigh.jpg",
+    "og": "og/christmas-2.jpg"
   }
 ]
