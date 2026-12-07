@@ -6,13 +6,19 @@ import { loadTeam, PAIRS, PAIR_GAP, SLEIGH_D, PAIR_HALF } from './team.js';
 import { Trail, Chaser, PASSES, passSpline, exitSpline } from './flight.js';
 import { CameraRig, responsiveFov } from './fx/cameraRig.js';
 import { createSleighTrail } from './fx/sleighTrail.js';
-import { createSfx } from './sfx.js';
+import { createSfx, computeSfxParams } from './sfx.js';
+import { LOOP_T } from './loopNodes.js';
+import { STEP, wrapStep, snapCyclesEven } from './loopMath.js';
 
 const Q = new URLSearchParams(location.search);
-const SPEED = Math.min(3, Math.max(0.25, parseFloat(Q.get('speed') ?? '1') || 1));
+// ?loop=T: deterministic T-second timeline (flyby, then swoop), Cinematic only; see README
+const LOOP = LOOP_T;
+const STEPS = LOOP ? Math.round(LOOP / STEP) : 0;
+let plan = null;            // loop timeline (built by buildPlan(), per aspect ratio)
+const SPEED = LOOP ? 1 : Math.min(3, Math.max(0.25, parseFloat(Q.get('speed') ?? '1') || 1));
 const ONLY = Q.has('only') ? parseInt(Q.get('only'), 10) % PASSES.length : null;
 let passIdx = ONLY ?? (parseInt(Q.get('pass') ?? '0', 10) || 0) % PASSES.length;
-let lock = ['auto', 'follow'].includes(Q.get('mode')) ? Q.get('mode') : null;
+let lock = LOOP ? 'auto' : ['auto', 'follow'].includes(Q.get('mode')) ? Q.get('mode') : null;
 const CAM_MODE = Q.get('cam') === 'static' ? 'static' : 'cinematic';
 const SFX_DISABLED = Q.get('sfx') === '0';
 
@@ -35,9 +41,12 @@ const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerH
 const camRig = new CameraRig({ mode: CAM_MODE });
 const uAspect = uniform(1);
 let aspectW = 1;
+// &zoom=Z tightens (Z > 1) or widens the lens on every shot, e.g. for vertical social crops
+const ZOOM = Math.min(3, Math.max(0.5, parseFloat(Q.get('zoom') ?? '1') || 1));
+const lens = (fov) => (ZOOM === 1 ? fov : (2 * Math.atan(Math.tan((fov * Math.PI) / 360) / ZOOM) * 180) / Math.PI);
 function applyCamera(pos, look, baseFov) {
   camera.position.set(pos[0], pos[1], pos[2]);
-  const targetFov = responsiveFov(baseFov, camera.aspect);
+  const targetFov = lens(responsiveFov(baseFov, camera.aspect));
   if (Math.abs(camera.fov - targetFov) > 1e-4) {
     camera.fov = targetFov;
     camera.updateProjectionMatrix();
@@ -48,7 +57,7 @@ function applyCamera(pos, look, baseFov) {
 function frame() {
   const a = window.innerWidth / window.innerHeight;
   camera.aspect = a;
-  camera.fov = responsiveFov(camRig.fov, a);
+  camera.fov = lens(responsiveFov(camRig.fov, a));
   camera.updateProjectionMatrix();
   uAspect.value = a;
   aspectW = Math.max(0.75, Math.min(1.35, a / (16 / 9)));
@@ -56,11 +65,12 @@ function frame() {
 frame();
 applyCamera(camRig.pos, camRig.look, camRig.fov);
 
-const uTime = uniform(0);
+const uTime = uniform(0);   // animation clock (loop mode: wraps every T, every rate snapped)
+const uAge = uniform(0);    // clock that stardust particle ages are measured on
 const world = createWorld({ scene, uTime });
 const team = await loadTeam(scene);
 const allBodies = [team.rudolph, ...team.pairs.flat(), team.sleigh];
-const magicTrail = createSleighTrail({ scene, uTime, team });
+const magicTrail = createSleighTrail({ scene, uTime, uAge, team });
 
 // ---------------------------------------------------------------------------
 // Flight state & whole-team frustum visibility helpers
@@ -266,7 +276,8 @@ function ensureAudio() {
     const AudioCtor = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtor) return null;
     audioCtx = new AudioCtor();
-    sfx = createSfx(audioCtx);
+    sfx = createSfx(audioCtx, LOOP ? { loopT: LOOP } : {});
+    if (LOOP && plan) sfx.setLoop(plan);
     sfx.setMuted(sfxMuted);
   }
   if (audioCtx.state === 'suspended') {
@@ -309,6 +320,8 @@ function syncUI() {
 }
 ui?.addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; lock = b.dataset.mode; setMode(lock); syncUI(); });
 addEventListener('keydown', (e) => {
+  if (e.key === 'm' || e.key === 'M') { if (LOOP) toggleMute(); }
+  if (LOOP) return;   // the loop timeline is Cinematic only
   if (e.key === 'c' || e.key === 'C') { lock = 'auto'; setMode('auto'); syncUI(); }
   if (e.key === 'f' || e.key === 'F') { lock = 'follow'; setMode('follow'); syncUI(); }
   if (e.key === 'm' || e.key === 'M') { toggleMute(); }
@@ -422,7 +435,8 @@ const glow = bloom(sceneColor, 0.55, 0.45, 0.85);
   const sc = out.mul(out).mul(out.mul(-2.0).add(3.0));
   const graded = mix(out, sc, 0.35).add(vec3(-0.004, 0.0, 0.01).mul(smoothstep(0.4, 0.0, dot(out, vec3(0.33)))));
   const px = floor(screenCoordinate.xy);
-  const n = hash(px.x.add(px.y.mul(4099.0)).add(floor(uTime.mul(24.0)).mod(97.0).mul(7919.0))).sub(0.5);
+  // grain re-seeds 24x/s; in loop mode its frame counter wraps with the loop (24 * T frames)
+  const n = hash(px.x.add(px.y.mul(4099.0)).add(floor(uTime.mul(24.0)).mod(LOOP ? 24.0 * LOOP : 97.0).mul(7919.0))).sub(0.5);
   const luma = dot(graded.rgb, vec3(0.2126, 0.7152, 0.0722));
   pipeline.outputNode = vec4(graded.add(n.mul(0.022).mul(smoothstep(0.0, 0.3, luma).mul(0.7).add(0.3))), 1.0);
 }
@@ -432,15 +446,21 @@ const glow = bloom(sceneColor, 0.55, 0.45, 0.85);
 // ---------------------------------------------------------------------------
 const clock = new THREE.Clock();
 let t = 0, leadSpeed = AUTO_SPEED * SPEED, smoothSpeed = AUTO_SPEED * SPEED;
-let smoothCadence = THREE.MathUtils.clamp((AUTO_SPEED * SPEED) / 12, 0.55, 1.25) * 0.62;
+const cadenceFor = (v) => THREE.MathUtils.clamp(v / 12, 0.55, 1.25) * 0.62;
+let smoothCadence = cadenceFor(AUTO_SPEED * SPEED);
 let prevVy = 0, prevY = null;
 const IDLE = 4.5, IDLE_OUT = 1.5;
 const tmp = new THREE.Vector3();
 const _centreArr = [0, 0, 0], _dirArr = [0, 0, 0];
 const _centreVec = new THREE.Vector3(), _sfxNdc = new THREE.Vector3();
 const collar = (d, side) => d.root.localToWorld(tmp.set(side * 0.17, 1.12, 0.62)).clone();
+let camSnap = false;      // next camera update is a hard cut onto its target (loop segment starts)
+let audible = !LOOP;      // loop mode: only real-time steps make sound (never seeks / replays)
+let lastTele = null;      // sound telemetry of the latest step (loop mode: read by the offline renderer)
 
-if (state.mode === 'follow') {
+if (LOOP) {
+  // the flight is driven by the loop timeline below
+} else if (state.mode === 'follow') {
   const z = -14;
   const dz = Math.max(camera.position.z - z, 10);
   const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * camera.aspect * dz;
@@ -464,6 +484,7 @@ if (state.mode === 'follow') {
 function step(dt) {
   t += dt;
   uTime.value = t;
+  uAge.value = t;
 
   if (state.mode === 'follow' && lock !== 'follow') {
     const idle = now() - state.pointer.last;
@@ -507,10 +528,50 @@ function step(dt) {
       app.dataset.pass = 'gap';
     }
   }
+  afterLeader(dt);
+}
 
+// camera: bespoke cinematic shots in auto mode, lazy non-nauseating framing in follow mode
+function cameraStep(dt) {
+  trail.sample(SLEIGH_D * 0.5, _centreArr);
+  trail.tangent(SLEIGH_D * 0.5, _dirArr);
+  const teamVis = onScreen(_centreArr, 0.6);
+  let camKind = 'pass';
+  let shotName = camRig.shotName;
+  let passU = 0;
+  if (state.mode === 'follow') {
+    camKind = 'follow';
+  } else if (state.run && state.run.isExit) {
+    camKind = 'exit';
+  } else if (state.gap > 0 || !state.run) {
+    camKind = 'gap';
+    passU = 1;
+  } else {
+    camKind = 'pass';
+    shotName = state.run.name;
+    passU = THREE.MathUtils.clamp(state.run.s / Math.max(state.run.spline.length, 1e-3), 0, 1);
+  }
+  const cam = camRig.step(dt, {
+    t,
+    kind: camKind,
+    shotName,
+    u: passU,
+    teamCenter: _centreArr,
+    teamDir: _dirArr,
+    teamVisible: teamVis,
+    pointer: state.pointer,
+    snap: camSnap,
+  });
+  camSnap = false;
+  applyCamera(cam.pos, cam.look, cam.fov);
+  return teamVis;
+}
+
+// Everything after the leader moved: team pose, gallop, harness, camera, stardust, sound, world
+function afterLeader(dt) {
   // Smooth airspeed and gallop cadence (never rewinds or pops)
   smoothSpeed += (leadSpeed - smoothSpeed) * (1 - Math.exp(-dt * 4));
-  const targetCadence = THREE.MathUtils.clamp(smoothSpeed / 12, 0.55, 1.25) * 0.62;
+  const targetCadence = cadenceFor(smoothSpeed);
   smoothCadence += (targetCadence - smoothCadence) * (1 - Math.exp(-dt * 3.5));
 
   const sleighPos = poseTeam(dt, smoothSpeed);
@@ -522,8 +583,8 @@ function step(dt) {
   sl.body.rotation.x = 0.025 * Math.sin(t * 1.3 + 0.6);
   S.torso.position.y = 0.025 * Math.sin(t * 4.1 + 1);
   S.head.rotation.y = 0.12 * Math.sin(t * 0.6);
-  const vy = prevY === null ? 0 : (sleighPos.y - prevY) / Math.max(dt, 1e-3); prevY = sleighPos.y;
-  const acc = THREE.MathUtils.clamp((vy - prevVy) / Math.max(dt, 1e-3), -60, 60); prevVy = vy;
+  const vy = prevY === null || dt <= 0 ? 0 : (sleighPos.y - prevY) / Math.max(dt, 1e-3); prevY = sleighPos.y;
+  const acc = dt <= 0 ? 0 : THREE.MathUtils.clamp((vy - prevVy) / Math.max(dt, 1e-3), -60, 60); prevVy = vy;
   S.pomV += (-70 * S.pomA - 5 * S.pomV - acc * 0.06) * dt; S.pomA += S.pomV * dt;
   S.hat.rotation.x = THREE.MathUtils.clamp(S.pomA, -0.6, 0.6) + 0.05 * Math.sin(t * 3);
   S.arms.forEach(({ sh }, i) => { sh.rotation.x = 0.08 * Math.sin(t * 2.6 + i * 0.5); });
@@ -552,36 +613,7 @@ function step(dt) {
   });
   H.end();
 
-  // camera: bespoke cinematic shots in auto mode, lazy non-nauseating framing in follow mode
-  trail.sample(SLEIGH_D * 0.5, _centreArr);
-  trail.tangent(SLEIGH_D * 0.5, _dirArr);
-  const teamVis = onScreen(_centreArr, 0.6);
-  let camKind = 'pass';
-  let shotName = camRig.shotName;
-  let passU = 0;
-  if (state.mode === 'follow') {
-    camKind = 'follow';
-  } else if (state.run && state.run.isExit) {
-    camKind = 'exit';
-  } else if (state.gap > 0 || !state.run) {
-    camKind = 'gap';
-    passU = 1;
-  } else {
-    camKind = 'pass';
-    shotName = state.run.name;
-    passU = THREE.MathUtils.clamp(state.run.s / Math.max(state.run.spline.length, 1e-3), 0, 1);
-  }
-  const cam = camRig.step(dt, {
-    t,
-    kind: camKind,
-    shotName,
-    u: passU,
-    teamCenter: _centreArr,
-    teamDir: _dirArr,
-    teamVisible: teamVis,
-    pointer: state.pointer,
-  });
-  applyCamera(cam.pos, cam.look, cam.fov);
+  const teamVis = cameraStep(dt);
   if (import.meta.env.DEV && window.__camOverride) window.__camOverride(camera, team);
 
   // GPU magic stardust & runner ribbons (emit only while flying; existing sparks fade on GPU)
@@ -589,39 +621,254 @@ function step(dt) {
   magicTrail.update(t, dt, camera, { emit: isFlying });
 
   // Procedural audio: spatialized gallop-synced bells, wind/whoosh, distant village ambience
-  if (sfx && audioCtx && audioCtx.state === 'running' && !sfxMuted) {
+  const live = sfx && audioCtx && audioCtx.state === 'running' && !sfxMuted;
+  if (live || LOOP) {
     _centreVec.set(_centreArr[0], _centreArr[1], _centreArr[2]);
     const dist = camera.position.distanceTo(_centreVec);
-    const rawRadVel = prevCamDist === null ? 0 : (prevCamDist - dist) / Math.max(dt, 1e-3);
+    const rawRadVel = prevCamDist === null || dt <= 0 ? 0 : (prevCamDist - dist) / Math.max(dt, 1e-3);
     prevCamDist = dist;
     smoothRadialVel += (THREE.MathUtils.clamp(rawRadVel, -30, 30) - smoothRadialVel) * (1 - Math.exp(-dt * 6));
     _sfxNdc.copy(_centreVec).project(camera);
     const sx = Number.isFinite(_sfxNdc.x) ? _sfxNdc.x : 0;
-    sfx.step(dt, {
+    lastTele = {
       distance: dist,
       screenX: sx,
       speed: isFlying ? smoothSpeed : 0,
       radialVel: isFlying ? smoothRadialVel : 0,
       cadence: smoothCadence,
       onScreen: teamVis && isFlying,
-    });
+      ...(LOOP ? { loopTime: t } : {}),
+    };
+    if (live && audible) sfx.step(dt, lastTele);
   }
 
   world.update(t, dt);
 }
 
+// ---------------------------------------------------------------------------
+// Seamless loop (?loop=T, default 20 s): pass 'flyby' then 'swoop', exactly T seconds.
+// Fixed 1/60 s steps; step k shows loop time (k mod STEPS) / 60 and depends on nothing else:
+// each pass starts on a cut with a full reset (trail pre-filled along the path, camera at rest
+// on its target, poses, gallop, stardust RNG), so seeking anywhere is exact and frame k + STEPS
+// is frame k. Time-driven shaders use loop-snapped rates (src/loopNodes.js).
+// The plan is calibrated per aspect ratio: the team bursts into frame ~0.5 s after each cut and
+// the next cut happens right after it has fully left, then speeds are scaled to fill T exactly.
+// ---------------------------------------------------------------------------
+const LOOP_PASSES = ['flyby', 'swoop'];
+const LOOP_ENTER = [0.6, 0.45];   // s after each cut when the head of the team enters the frame
+const LOOP_EXIT_PAD = 0.12;       // s between the team fully leaving the frame and the next cut
+let simKw = -1;
+let loopK = 0;
+
+function teamInFrame(m) {
+  camera.updateMatrixWorld();
+  for (let d = 0; d <= SLEIGH_D + 1; d += 1) {
+    trail.sample(d, _visSample);
+    if (onScreen(_visSample, m)) return true;
+  }
+  return false;
+}
+
+function segStart(seg) {
+  t = seg.k0 * STEP;
+  uTime.value = t; uAge.value = t;
+  const sp = seg.sp, back = TAIL + 10;
+  const a = sp.atExt(seg.sIn - back), b = sp.atExt(seg.sIn - back + 0.5);
+  trail.reset(a[0], a[1], a[2], b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  for (let s = seg.sIn - back + 0.1; s < seg.sIn - 1e-6; s += 0.1) trail.push(...sp.atExt(s));
+  trail.push(...sp.atExt(seg.sIn));
+  state.mode = 'auto';
+  state.run = { name: seg.name, isExit: false, spline: sp, s: seg.sIn, speed: seg.v };
+  state.gap = 0; state.hold = 0; state.ff = 1;
+  leadSpeed = smoothSpeed = seg.v;
+  smoothCadence = cadenceFor(seg.v);
+  resetTeamPose();
+  team.santa.pomA = 0; team.santa.pomV = 0;
+  for (const d of team.deer) { d.act.time = d.phase * d.act.getClip().duration; d.mixer.update(0); }
+  magicTrail.reset(20261225 + seg.i * 7919);
+  prevCamDist = null; smoothRadialVel = 0;
+  camRig.shotName = seg.name;
+  camSnap = true;
+  app.dataset.pass = seg.name;
+}
+
+// CPU-only dry run of one pass (trail + camera, no rendering): when does the team enter / leave?
+function dryRun(name, sIn, v) {
+  const sp = passSpline(PASSES.find((p) => p.name === name), aspectW, TAIL);
+  const seg = { i: 0, name, sp, sIn, v, k0: 0 };
+  segStart(seg);
+  cameraStep(0);
+  const startVisible = teamInFrame(0.02);
+  let enter = -1, last = -1;
+  const maxJ = Math.ceil((sp.length + TAIL + 80 - sIn) / v / STEP);
+  for (let j = 1; j <= maxJ; j++) {
+    t = j * STEP;
+    state.run.s = sIn + v * j * STEP;
+    trail.push(...sp.atExt(state.run.s));
+    cameraStep(STEP);
+    if (enter < 0 && teamInFrame(0.02)) enter = j;
+    if (teamInFrame(0.2)) last = j;
+  }
+  return { sp, startVisible, enter: enter * STEP, leave: last * STEP };
+}
+
+function calibratePass(name, enterAt, v) {
+  let sIn = -12, r = dryRun(name, sIn, v);
+  for (let g = 0; r.startVisible && g < 12; g++) { sIn -= 10; r = dryRun(name, sIn, v); }
+  for (let it = 0; it < 3; it++) {
+    if (r.enter < 0) break;
+    sIn += v * (r.enter - enterAt);
+    r = dryRun(name, sIn, v);
+  }
+  const sOut = sIn + v * (r.leave + LOOP_EXIT_PAD);
+  return { name, sp: r.sp, sIn, sOut, enter: r.enter, dur: (sOut - sIn) / v };
+}
+
+function buildPlan() {
+  let v = AUTO_SPEED;
+  let cal = LOOP_PASSES.map((n, i) => calibratePass(n, LOOP_ENTER[i], v));
+  for (let it = 0; it < 2; it++) {
+    const total = cal.reduce((a, c) => a + c.dur, 0);
+    v *= total / LOOP;          // same speed everywhere, scaled so both passes fill T
+    cal = LOOP_PASSES.map((n, i) => calibratePass(n, LOOP_ENTER[i], v));
+  }
+  const total = cal.reduce((a, c) => a + c.dur, 0);
+  const k1 = Math.round((cal[0].dur / total) * STEPS);
+  const ks = [[0, k1], [k1, STEPS]];
+  const segs = cal.map((c, i) => ({
+    i, name: c.name, sp: c.sp, sIn: c.sIn, sOut: c.sOut,
+    k0: ks[i][0], k1: ks[i][1],
+    v: (c.sOut - c.sIn) / ((ks[i][1] - ks[i][0]) * STEP),
+    enter: c.enter,
+  }));
+  const t1 = k1 * STEP;
+  const cad = cadenceFor((segs[0].v + segs[1].v) / 2);
+  plan = {
+    T: LOOP, steps: STEPS, aspect: camera.aspect, segs,
+    // offline/live sound: gallop bell half-beats per second (even count per loop), village events
+    beatRate: snapCyclesEven(computeSfxParams({ cadence: cad, speed: segs[0].v }).gallopHz * 2, LOOP),
+    events: [
+      { type: 'church', at: +(t1 + 0.35).toFixed(4), level: 0.7 },
+      { type: 'celesta', at: +(LOOP - 3.4).toFixed(4), level: 0.58 },
+    ],
+  };
+  simKw = -1;
+  if (sfx) sfx.setLoop(plan);
+  return plan;
+}
+
+const segFor = (kw) => (kw < plan.segs[0].k1 ? plan.segs[0] : plan.segs[1]);
+
+function simTo(kw) {
+  const seg = segFor(kw);
+  if (simKw < 0 || kw < simKw || segFor(simKw) !== seg) {
+    segStart(seg);
+    afterLeader(0);
+    simKw = seg.k0;
+  }
+  while (simKw < kw) {
+    simKw++;
+    t = simKw * STEP;
+    uTime.value = t; uAge.value = t;
+    state.run.s = seg.sIn + seg.v * (simKw - seg.k0) * STEP;
+    trail.push(...seg.sp.atExt(state.run.s));
+    leadSpeed = seg.v;
+    afterLeader(STEP);
+  }
+}
+
 // compile every pipeline before the first frame so the opening isn't a stutter
-step(1 / 60);
+if (LOOP) {
+  buildPlan();
+  simTo(0);
+} else {
+  step(1 / 60);
+}
 await renderer.compileAsync(scene, camera);
 pipeline.render();
 clock.getDelta();
-renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 1 / 20);
-  step(dt);
-  pipeline.render();
-});
 
-window.addEventListener('resize', () => { frame(); renderer.setSize(window.innerWidth, window.innerHeight); });
+if (!LOOP) {
+  renderer.setAnimationLoop(() => {
+    const dt = Math.min(clock.getDelta(), 1 / 20);
+    step(dt);
+    pipeline.render();
+  });
+  window.addEventListener('resize', () => { frame(); renderer.setSize(window.innerWidth, window.innerHeight); });
+} else {
+  let acc = 0, last = null, paused = true;
+  const advance = () => { loopK++; simTo(wrapStep(loopK, STEPS)); };
+  const snapshot = () => [
+    ...trail.head, ...camera.position.toArray(), ...camera.quaternion.toArray(), camera.fov,
+    ...allBodies.flatMap((b) => [...b.root.position.toArray(), ...b.root.quaternion.toArray()]),
+    ...team.deer.map((d) => d.act.time), team.santa.pomA, uTime.value,
+  ];
+  window.__loop = {
+    T: LOOP, steps: STEPS,
+    get k() { return loopK; },
+    get plan() {
+      return {
+        aspect: +plan.aspect.toFixed(4), beatRate: plan.beatRate, events: plan.events,
+        segs: plan.segs.map((s) => ({ name: s.name, k0: s.k0, k1: s.k1, speed: +s.v.toFixed(3), enter: +s.enter.toFixed(3) })),
+      };
+    },
+    pause() { paused = true; },
+    resume() { paused = false; last = null; acc = 0; },
+    /** Show step k (any integer, forward or back; frame depends only on k mod steps) and wait until it is on screen. */
+    async seek(k) {
+      loopK = Math.round(k);
+      simTo(wrapStep(loopK, STEPS));
+      pipeline.render();
+      await renderer.backend.device?.queue.onSubmittedWorkDone();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    },
+    /** CPU state (team, camera, gallop, time) at the current step, for exactness checks. */
+    state: snapshot,
+    /** Which pass is on, and is any part of the team inside the frame right now? */
+    probe() {
+      return { k: loopK, kw: wrapStep(loopK, STEPS), pass: state.run?.name, s: state.run?.s, teamInFrame: teamInFrame(0) };
+    },
+    /** Sound telemetry for every step of one period (what the live page feeds src/sfx.js). */
+    telemetry() {
+      const keep = loopK, tele = [];
+      for (let kw = 0; kw < STEPS; kw++) { simTo(kw); tele.push({ ...lastTele }); }
+      loopK = keep; simTo(wrapStep(keep, STEPS));
+      return { T: LOOP, steps: STEPS, step: STEP, aspect: plan.aspect, beatRate: plan.beatRate, events: plan.events, tele };
+    },
+    /**
+     * Test hook: re-evaluate the time-driven consumers (shaders on uTime, clouds, tree light) at
+     * the current step shifted by n whole loops (n = 0 restores), then render. Must not change pixels.
+     */
+    async retime(n) {
+      const tw = wrapStep(loopK, STEPS) * STEP + n * LOOP;
+      uTime.value = tw;
+      world.update(tw, 0);
+      pipeline.render();
+      await renderer.backend.device?.queue.onSubmittedWorkDone();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    },
+  };
+  renderer.setAnimationLoop((now) => {
+    if (!paused) {
+      if (last !== null) acc += Math.min((now - last) / 1000, 0.25);
+      last = now;
+      let n = 0;
+      audible = true;
+      while (acc >= STEP && n < 4) { advance(); acc -= STEP; n++; }
+      audible = false;
+      if (n === 4) acc = 0;
+    }
+    pipeline.render();
+  });
+  window.addEventListener('resize', () => {
+    frame();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    buildPlan();
+    simTo(wrapStep(loopK, STEPS));
+  });
+  // no intro in loop mode: title and logo are already at full opacity on frame 0
+  for (const el of document.querySelectorAll('.brand, .title')) el.style.transition = 'none';
+}
 
 await Promise.all([
   document.fonts.load('italic 500 20px "Cormorant Garamond"'),
@@ -629,5 +876,12 @@ await Promise.all([
 ]).catch(() => {});
 app.dataset.ready = 'true';
 document.body.classList.add('ready');
+if (LOOP) {
+  // shader compiles happen on the first frames; start the clock once frames are flowing
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))));
+  loopK = 0; simTo(0);
+  window.__loop.resume();
+  document.body.dataset.loopStart = String(performance.now());
+}
 
-if (import.meta.env.DEV) window.__sleigh = { state, trail, chaser, team, world, camRig, magicTrail, get sfx() { return sfx; }, setMode, scene, camera, renderer, THREE };
+if (import.meta.env.DEV) window.__sleigh = { state, trail, chaser, team, world, camRig, magicTrail, get sfx() { return sfx; }, setMode, scene, camera, renderer, THREE, get plan() { return plan; } };

@@ -225,6 +225,7 @@ export class CameraRig {
     teamDir = null,
     teamVisible = false,
     pointer = null,
+    snap = false,
   } = {}) {
     const safeDt = Math.max(0, Math.min(dt, 0.1));
     this.shotName = shotName;
@@ -319,7 +320,14 @@ export class CameraRig {
     safeCameraPos(tgtPos, this._tmpSafe);
     tgtLook[0] += lx; tgtLook[1] += ly;
 
-    if (safeDt > 0) {
+    if (snap) {
+      // Hard cut straight onto the current target (used at loop-segment starts), at rest
+      for (let i = 0; i < 3; i++) {
+        this.pos[i] = this._tmpSafe[i]; this.posVel[i] = 0;
+        this.look[i] = tgtLook[i]; this.lookVel[i] = 0;
+      }
+      this.fov = tgtFov; this.fovVel = 0;
+    } else if (safeDt > 0) {
       for (let i = 0; i < 3; i++) {
         const [np, nv] = dampSpring(this.pos[i], this.posVel[i], this._tmpSafe[i], posSmooth, safeDt);
         this.pos[i] = np; this.posVel[i] = nv;

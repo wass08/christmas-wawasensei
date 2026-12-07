@@ -14,6 +14,7 @@ import {
   makeBox, tagGeo, mergeTagged,
   buildGableRoofParts, buildWindowParts, buildDoorParts, buildChimneyParts,
 } from './geometry.js';
+import { rad as lrad, cyc as lcyc } from '../loopNodes.js';
 
 const PLASTER = [0.85, 0.82, 0.77];
 const TIMBER = [0.105, 0.072, 0.052];
@@ -511,7 +512,7 @@ function createHouseMaterials({ uTime, moonDir }) {
     const canToggle = step(0.76, toggleSeed).mul(float(1).sub(isSpecial)).mul(float(1).sub(isDarkHouse));
     const period = mix(float(20.0), float(44.0), hash(toggleSeed.mul(83.1).add(2.3)));
     const phase = hash(toggleSeed.mul(19.7).add(5.1));
-    const cyc = fract(uTime.div(period).add(phase));
+    const cyc = fract(uTime.mul(lcyc(float(1).div(period))).add(phase));
     const toggleFade = smoothstep(0.0, 0.075, cyc).mul(float(1).sub(smoothstep(0.46, 0.535, cyc)));
 
     const winLit = mix(baseWinLit, toggleFade, canToggle).mul(float(1).sub(isDarkHouse));
@@ -536,9 +537,9 @@ function createHouseMaterials({ uTime, moonDir }) {
     const cCandle = mix(vec3(1.0, 0.30, 0.05), vec3(1.0, 0.44, 0.10), tempSeed);
 
     // Cool TV-blue interior flicker (subtle cyan/cobalt screen shifts, living-room feel)
-    const tvShift = sin(uTime.mul(2.9).add(cellSeed.mul(41.0))).mul(0.5).add(0.5);
-    const tvPulse = sin(uTime.mul(7.3).add(cellSeed.mul(19.0))).mul(0.18)
-      .add(sin(uTime.mul(13.1).add(cellSeed.mul(73.0))).mul(0.12))
+    const tvShift = sin(uTime.mul(lrad(2.9)).add(cellSeed.mul(41.0))).mul(0.5).add(0.5);
+    const tvPulse = sin(uTime.mul(lrad(7.3)).add(cellSeed.mul(19.0))).mul(0.18)
+      .add(sin(uTime.mul(lrad(13.1)).add(cellSeed.mul(73.0))).mul(0.12))
       .add(0.86);
     const cTV = mix(vec3(0.28, 0.52, 1.0), vec3(0.56, 0.82, 1.0), tvShift);
 
@@ -566,11 +567,11 @@ function createHouseMaterials({ uTime, moonDir }) {
     const mullFade = float(1).sub(innerMull.mul(0.76).mul(float(1).sub(isSpecial)));
 
     // Type-appropriate animation: gentle tungsten warmth, dancing candle flame, irregular TV flicker, twinkling wreath pips
-    const tungFlick = sin(uTime.mul(cellSeed.mul(1.6).add(0.9)).add(cellSeed.mul(62.0))).mul(0.03).add(0.97);
-    const candleFlick = sin(uTime.mul(4.1).add(cellSeed.mul(51.0))).mul(0.11)
-      .add(sin(uTime.mul(8.7).add(cellSeed.mul(23.0))).mul(0.06))
+    const tungFlick = sin(uTime.mul(lrad(cellSeed.mul(1.6).add(0.9))).add(cellSeed.mul(62.0))).mul(0.03).add(0.97);
+    const candleFlick = sin(uTime.mul(lrad(4.1)).add(cellSeed.mul(51.0))).mul(0.11)
+      .add(sin(uTime.mul(lrad(8.7)).add(cellSeed.mul(23.0))).mul(0.06))
       .add(0.90);
-    const pipTwinkle = sin(uTime.mul(2.4).add(cellSeed.mul(80.0))).mul(0.28).add(0.82);
+    const pipTwinkle = sin(uTime.mul(lrad(2.4)).add(cellSeed.mul(80.0))).mul(0.28).add(0.82);
 
     let flick = mix(tungFlick, candleFlick, isCandle);
     flick = mix(flick, tvPulse, isTV);
@@ -823,8 +824,8 @@ export function buildHouses({ scene, uTime, moonDir, r, groundY, streets, occupi
     const strand = aMeta.y;
     const uPos = aMeta.z;
     // Subtle twinkling + gentle occasional traveling warm wave along some eaves
-    const tw = sin(uTime.mul(sd.mul(1.8).add(0.9)).add(sd.mul(62.8))).mul(0.24).add(0.84);
-    const wavePhase = fract(uTime.mul(0.16).add(strand.mul(7.0)));
+    const tw = sin(uTime.mul(lrad(sd.mul(1.8).add(0.9))).add(sd.mul(62.8))).mul(0.24).add(0.84);
+    const wavePhase = fract(uTime.mul(lcyc(0.16)).add(strand.mul(7.0)));
     const waveDist = abs(uPos.sub(wavePhase.mul(1.6).sub(0.3)));
     const wave = smoothstep(0.22, 0.0, waveDist).mul(step(0.55, strand)).mul(0.55);
     bMat.colorNode = attribute('aCol', 'vec3').mul(tw.add(wave)).mul(2.35);

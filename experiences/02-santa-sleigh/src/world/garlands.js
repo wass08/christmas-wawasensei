@@ -11,6 +11,7 @@ import {
   makeBox, tagGeo, mergeTagged, buildFirGeometry,
 } from './geometry.js';
 import { createPineMaterial } from './pines.js';
+import { rad as lrad, cyc as lcyc } from '../loopNodes.js';
 
 const IRON = [0.05, 0.055, 0.068];
 const SNOW = [0.76, 0.82, 0.91];
@@ -571,7 +572,7 @@ export function buildGarlandsAndDecor({
   if (lanternGlass.length > 0) {
     const lGeo = mergeTagged(lanternGlass);
     const lMat = new THREE.MeshBasicNodeMaterial();
-    const flick = sin(uTime.mul(2.3).add(positionWorld.x.mul(1.3)).add(positionWorld.z.mul(0.9))).mul(0.06).add(0.95);
+    const flick = sin(uTime.mul(lrad(2.3)).add(positionWorld.x.mul(1.3)).add(positionWorld.z.mul(0.9))).mul(0.06).add(0.95);
     lMat.colorNode = vec3(1.0, 0.60, 0.20).mul(flick).mul(2.85);
     scene.add(new THREE.Mesh(lGeo, lMat));
   }
@@ -604,11 +605,11 @@ export function buildGarlandsAndDecor({
     const uAlong = aMeta.z;
 
     // Gentle organic twinkle on every bulb
-    const twinkle = sin(uTime.mul(sd.mul(1.7).add(0.85)).add(sd.mul(62.8))).mul(0.22).add(0.84);
-    const sparkle = pow(sin(uTime.mul(2.1).add(sd.mul(93.7))).mul(0.5).add(0.5), 14.0).mul(0.65);
+    const twinkle = sin(uTime.mul(lrad(sd.mul(1.7).add(0.85))).add(sd.mul(62.8))).mul(0.22).add(0.84);
+    const sparkle = pow(sin(uTime.mul(lrad(2.1)).add(sd.mul(93.7))).mul(0.5).add(0.5), 14.0).mul(0.65);
 
     // Occasional slow chase wave travelling along a strand (~every 11s per strand, staggered by strandId)
-    const chaseCycle = fract(uTime.mul(0.095).add(strandId.mul(4.73)));
+    const chaseCycle = fract(uTime.mul(lcyc(0.095)).add(strandId.mul(4.73)));
     // Wave travels across u in [0, 1] during the first 35% of the cycle, then rests calmly
     const wavePos = chaseCycle.mul(3.2).sub(0.25);
     const waveDist = abs(uAlong.sub(wavePos));

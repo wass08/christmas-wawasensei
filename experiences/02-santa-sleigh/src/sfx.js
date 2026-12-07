@@ -10,6 +10,7 @@
 //     (panned slightly left toward the village church), and faint celesta motif.
 //
 // Pure spatial/acoustic math is exported as computeSfxParams() for unit tests.
+import { snapHz, snapCyclesEven } from './loopMath.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -63,9 +64,14 @@ export function computeSfxParams({
   return { pan, prox, bellGain, bellCutoff, doppler, gallopHz, whooshGain, whooshFreq, windBedGain };
 }
 
-export function createSfx(ctx, { seed = 2026 } = {}) {
+export function createSfx(ctx, { seed = 2026, loopT = 0, events = null, beatRate = 0 } = {}) {
   const r = mulberry32(seed);
   const sr = ctx.sampleRate;
+  // Loop mode (?loop=T): sustained oscillators/LFOs sit on the 1/T Hz grid and the noise buffer
+  // length divides T, so the continuous bed is sample-periodic; bells and village events are
+  // scheduled from the loop time with per-event seeded RNG, so every period plays the same notes.
+  const F = (f) => snapHz(f, loopT);
+  let loop = { events: events ?? [], beatRate };
 
   // -------------------------------------------------------------------------
   // Master chain: masterGain -> warm DynamicsCompressor -> destination
@@ -121,8 +127,8 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
   // -------------------------------------------------------------------------
   // Seamless looped pink noise buffer (Paul Kellet filter, -3 dB/oct, warm air)
   // -------------------------------------------------------------------------
-  const pinkDur = 4;
-  const pink = ctx.createBuffer(2, sr * pinkDur, sr);
+  const pinkDur = loopT ? loopT / Math.max(1, Math.round(loopT / 4)) : 4;
+  const pink = ctx.createBuffer(2, Math.round(sr * pinkDur), sr);
   {
     const pr = mulberry32(seed + 13);
     for (let c = 0; c < 2; c++) {
@@ -162,7 +168,7 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 880; lp.Q.value = 0.5;
 
     // Slow natural winter breeze modulation on the bandpass center
-    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.12;
+    const lfo = ctx.createOscillator(); lfo.frequency.value = F(0.12);
     const lfoAmt = ctx.createGain(); lfoAmt.gain.value = 75;
     lfo.connect(lfoAmt).connect(bp.frequency);
 
@@ -204,7 +210,7 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
       for (const det of [-0.0022, 0.0022]) {
         const osc = ctx.createOscillator();
         osc.type = idx < 2 ? 'triangle' : 'sine';
-        osc.frequency.value = f * (1 + det);
+        osc.frequency.value = F(f * (1 + det));
         const vg = ctx.createGain();
         vg.gain.value = idx < 2 ? 0.18 : 0.11;
         osc.connect(vg).connect(padLP);
@@ -212,7 +218,7 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
       }
     });
     // Very slow breathing swell
-    const breath = ctx.createOscillator(); breath.frequency.value = 0.07;
+    const breath = ctx.createOscillator(); breath.frequency.value = F(0.07);
     const breathAmt = ctx.createGain(); breathAmt.gain.value = 0.015;
     breath.connect(breathAmt).connect(padGainNode.gain);
     padLP.connect(padGainNode).connect(farBus);
@@ -232,57 +238,65 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
   bellPan.pan.value = 0;
   bellLP.connect(bellHS).connect(bellGainNode).connect(bellPan).connect(bus);
 
+
+  // Loop mode: every scheduled time goes onto a 1/4096 s grid (exact in binary, exact fraction of a
+  // 48 kHz sample), so an event at t and t + T lands on the same sub-sample position and every
+  // period renders identically. Off the loop this is the identity.
+  const q = loopT ? (x) => Math.round(x * 4096) / 4096 : (x) => x;
+
   // Helper: smooth sine partial with click-free attack and natural exponential tail
   function partial(at, freq, amp, decay, dest, attack = 0.004) {
     if (amp < 1e-5) return;
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.type = 'sine';
-    o.frequency.setValueAtTime(freq, at);
-    g.gain.setValueAtTime(0, at);
-    g.gain.linearRampToValueAtTime(amp, at + attack);
-    g.gain.setTargetAtTime(0, at + attack, decay / 4.6);
+    const t0 = q(at), t1 = q(at + attack);
+    o.frequency.setValueAtTime(freq, t0);
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(amp, t1);
+    g.gain.setTargetAtTime(0, t1, decay / 4.6);
     o.connect(g).connect(dest);
-    o.start(at);
-    o.stop(at + attack + decay * 1.55 + 0.04);
+    o.start(t0);
+    o.stop(q(at + attack + decay * 1.55 + 0.04));
   }
 
   // Helper: soft bandpassed pink-noise puff (leather/jingle air whisper, never harsh)
-  function softPuff(at, dur, amp, freq, q, dest, offset) {
+  function softPuff(at, dur, amp, freq, qf, dest, offset) {
     if (amp < 1e-5) return;
     const s = ctx.createBufferSource();
     const bp = ctx.createBiquadFilter();
     const g = ctx.createGain();
     s.buffer = pink;
-    bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = q;
-    g.gain.setValueAtTime(0, at);
-    g.gain.linearRampToValueAtTime(amp, at + 0.004);
-    g.gain.exponentialRampToValueAtTime(1e-4, at + dur);
+    bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = qf;
+    const t0 = q(at);
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(amp, q(at + 0.004));
+    g.gain.exponentialRampToValueAtTime(1e-4, q(at + dur));
     s.connect(bp).connect(g).connect(dest);
-    s.start(at, offset % (pinkDur - 0.3));
-    s.stop(at + dur + 0.02);
+    s.start(t0, offset % (pinkDur - 0.3));
+    s.stop(q(at + dur + 0.02));
   }
 
   // Schedule one gallop-synced sleigh bell stroke (accent: 1.0 primary, 0.58 upbeat)
-  function triggerBellStroke(at, intensity, doppler, accent = 1.0) {
+  function triggerBellStroke(at, intensity, doppler, accent = 1.0, rnd = r) {
     const lvl = clamp(intensity, 0, 1) * accent;
     if (lvl < 0.015) return;
     const count = 3 + Math.round(lvl * 3);
     for (let i = 0; i < count; i++) {
-      const t = at + Math.pow(r(), 1.6) * 0.072;
+      const t = at + Math.pow(rnd(), 1.6) * 0.072;
       // Warm brass-silver sleigh bell frequencies (2.4 - 4.3 kHz, modulated by Doppler)
-      const f0 = (2450 + r() * 1850) * doppler;
-      const d = 0.15 + r() * 0.18;
-      const a = lvl * (0.068 + r() * 0.024);
+      const f0 = (2450 + rnd() * 1850) * doppler;
+      const d = 0.15 + rnd() * 0.18;
+      const a = lvl * (0.068 + rnd() * 0.024);
       partial(t, f0, a, d, bellLP, 0.0035);
       partial(t, f0 * 1.485, a * 0.42, d * 0.72, bellLP, 0.0035);
       partial(t, f0 * 2.09, a * 0.16, d * 0.45, bellLP, 0.003);
-      if (i === 0) softPuff(t, 0.036, lvl * 0.038, f0 * 0.85, 3.8, bellLP, r() * 3.2);
+      if (i === 0) softPuff(t, 0.036, lvl * 0.038, f0 * 0.85, 3.8, bellLP, rnd() * 3.2);
     }
   }
 
   // Schedule one distant village church bell toll (warm, far away, left-panned)
-  function triggerChurchBell(at, level = 0.65) {
+  function triggerChurchBell(at, level = 0.65, rnd = r) {
     const pan = ctx.createStereoPanner();
     pan.pan.value = -0.38; // church landmark sits to the left of the plaza
     const lp = ctx.createBiquadFilter();
@@ -290,7 +304,7 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
     lp.connect(pan).connect(farBus);
 
     // Warm alpine bronze bell on F3 (174.61 Hz) with classic church-bell partial ratios
-    const f0 = 174.61 * (1 + (r() - 0.5) * 0.004);
+    const f0 = 174.61 * (1 + (rnd() - 0.5) * 0.004);
     const modes = [
       [0.5, 0.42, 4.4],   // hum
       [1.0, 0.66, 3.4],   // prime
@@ -305,9 +319,9 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
   }
 
   // Schedule a faint, delicate celesta/music-box winter motif (3-4 notes)
-  function triggerCelestaMotif(at, level = 0.55) {
+  function triggerCelestaMotif(at, level = 0.55, rnd = r) {
     const pan = ctx.createStereoPanner();
-    pan.pan.value = 0.22 + (r() - 0.5) * 0.25; // softly right toward the glowing plaza tree
+    pan.pan.value = 0.22 + (rnd() - 0.5) * 0.25; // softly right toward the glowing plaza tree
     pan.connect(farBus);
 
     const patterns = [
@@ -316,10 +330,10 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
       [3, 5, 6, 5],
       [6, 5, 3, 2],
     ];
-    const pat = patterns[Math.floor(r() * patterns.length)];
-    const stepDur = 0.34 + r() * 0.08;
+    const pat = patterns[Math.floor(rnd() * patterns.length)];
+    const stepDur = 0.34 + rnd() * 0.08;
     for (let i = 0; i < pat.length; i++) {
-      const f = CELESTA_NOTES[pat[i]] * (1 + (r() - 0.5) * 0.003);
+      const f = CELESTA_NOTES[pat[i]] * (1 + (rnd() - 0.5) * 0.003);
       const t = at + i * stepDur;
       const a = level * 0.068 * (1 - i * 0.12);
       partial(t, f, a, 1.9, pan, 0.006);
@@ -330,7 +344,7 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
   // Parameter setter that works cleanly for both live AudioContext and OfflineAudioContext
   function setParam(param, value, at, tau) {
     if (at !== undefined) {
-      param.setTargetAtTime(value, at, tau);
+      param.setTargetAtTime(value, q(at), tau);
     } else {
       param.setTargetAtTime(value, ctx.currentTime, tau);
     }
@@ -342,6 +356,8 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
   let nextCelestaTime = 11.2; // gentle celesta motif in the gap between passes
   let muted = false;
   let targetMaster = 0.86;
+  let lastLoopTime = null;
+  const eventRng = (salt, idx) => mulberry32((seed * 977 + salt * 104729 + idx * 7919) >>> 0);
 
   function step(dt, telemetry = {}, explicitAt = undefined) {
     const safeDt = Math.max(0, Math.min(dt, 0.1));
@@ -359,14 +375,37 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
     setParam(bellLP.frequency, p.bellCutoff, explicitAt, 0.08);
     setParam(bellPan.pan, p.pan, explicitAt, 0.07);
 
+    const schedAt = t + (explicitAt !== undefined ? 0 : 0.015);
+    const strokeDrive = p.bellGain > 0.01 ? (0.48 + 0.52 * Math.sqrt(p.bellGain)) : 0;
+
+    if (loopT && telemetry.loopTime !== undefined) {
+      // Loop timeline: half-beats on a fixed grid (an even number per loop) and village events at
+      // fixed loop times, each with its own seeded RNG, so every period is identical.
+      const lt = telemetry.loopTime;
+      const prev = lastLoopTime ?? lt - safeDt;
+      lastLoopTime = lt;
+      const rate = loop.beatRate || snapCyclesEven(p.gallopHz * 2 || 2, loopT);
+      const n = Math.max(2, Math.round(rate * loopT));
+      const halfBeat = Math.floor(lt * rate + 1e-6) % n;
+      if (halfBeat !== lastHalfBeat) {
+        lastHalfBeat = halfBeat;
+        triggerBellStroke(schedAt, strokeDrive, p.doppler, (halfBeat & 1) === 0 ? 1.0 : 0.56, eventRng(1, halfBeat));
+      }
+      const crossed = (at) => (lt >= prev ? at > prev && at <= lt : at > prev || at <= lt);
+      loop.events.forEach((e, i) => {
+        if (!crossed(e.at)) return;
+        if (e.type === 'church') triggerChurchBell(schedAt + 0.02, e.level ?? 0.68, eventRng(2, i));
+        else if (e.type === 'celesta') triggerCelestaMotif(schedAt + 0.02, e.level ?? 0.58, eventRng(3, i));
+      });
+      return p;
+    }
+
     // Gallop-synced sleigh bell pulses (2 strokes per gallop stride: strong beat + light upbeat)
     gallopPhase += safeDt * p.gallopHz * 2;
     const halfBeat = Math.floor(gallopPhase);
     if (halfBeat > lastHalfBeat) {
       lastHalfBeat = halfBeat;
       const accent = (halfBeat & 1) === 0 ? 1.0 : 0.56;
-      const schedAt = t + (explicitAt !== undefined ? 0 : 0.015);
-      const strokeDrive = p.bellGain > 0.01 ? (0.48 + 0.52 * Math.sqrt(p.bellGain)) : 0;
       triggerBellStroke(schedAt, strokeDrive, p.doppler, accent);
     }
 
@@ -399,6 +438,8 @@ export function createSfx(ctx, { seed = 2026 } = {}) {
     triggerChurchBell,
     triggerCelestaMotif,
     setMuted,
+    /** Loop timeline from the page: { events: [{type: 'church'|'celesta', at, level}], beatRate }. */
+    setLoop({ events: ev = [], beatRate: br = 0 } = {}) { loop = { events: ev, beatRate: br }; },
     get muted() { return muted; },
     set volume(v) {
       targetMaster = clamp(v, 0, 1);

@@ -14,6 +14,7 @@ import {
   MAT_TIMBER, MAT_SNOW, MAT_ACCENT, MAT_STONE,
   makeBox, tagGeo, mergeTagged, buildGableRoofParts,
 } from './geometry.js';
+import { rad as lrad } from '../loopNodes.js';
 
 // Helper: pointed Gothic arch quad/shape for stained-glass windows
 function buildGothicWindowGeo(w, h, paneId) {
@@ -267,7 +268,7 @@ export function buildChurch({ scene, uTime, churchPos, groundY }) {
     const darkLead = mix(tracery, belfryShade, isBelfry).mul(float(1).sub(isLantern));
 
     const baseCol = mix(mix(stained, roseColor, isRose), vec3(1.0, 0.60, 0.22), max(isBelfry, isLantern));
-    const flick = sin(uTime.mul(1.4).add(aPane.mul(3.1))).mul(0.04).add(0.96);
+    const flick = sin(uTime.mul(lrad(1.4)).add(aPane.mul(3.1))).mul(0.04).add(0.96);
     const strength = mix(float(2.15), float(3.1), isLantern);
     glassMat.colorNode = baseCol.mul(float(1).sub(darkLead.mul(0.9))).mul(flick).mul(strength);
   }

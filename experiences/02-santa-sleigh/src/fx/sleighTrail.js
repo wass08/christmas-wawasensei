@@ -14,6 +14,7 @@ import {
 } from 'three/tsl';
 import { HOOF_OFFSETS } from '../team.js';
 import { DistanceEmitter, RibbonHistory } from './trailMath.js';
+import { rad as lrad } from '../loopNodes.js';
 
 const MAX_PARTICLES = 1400;
 const RIBBON_CAP = 84;
@@ -29,8 +30,9 @@ function mulberry32(seed) {
   };
 }
 
-export function createSleighTrail({ scene, uTime, team }) {
-  const rand = mulberry32(20261225);
+export function createSleighTrail({ scene, uTime, uAge = uTime, team }) {
+  // uTime drives twinkle/shimmer (loop-snapped rates); uAge is the clock particle ages use
+  let rand = mulberry32(20261225);
 
   // -------------------------------------------------------------------------
   // 1. GPU Stardust Sprites (1 instanced draw call, single ring buffer)
@@ -63,7 +65,7 @@ export function createSleighTrail({ scene, uTime, team }) {
     const aVel = instancedBufferAttribute(velAttr);
     const aParam = instancedBufferAttribute(paramAttr);
 
-    const rawAge = uTime.sub(aStart.w);
+    const rawAge = uAge.sub(aStart.w);
     const age = max(rawAge, float(0.0));
     const life = max(aVel.w, float(0.05));
     const u = clamp(age.div(life), float(0.0), float(1.0));
@@ -88,7 +90,7 @@ export function createSleighTrail({ scene, uTime, team }) {
 
     // Organic sparkle twinkle (crisp shimmer peaks kiss the bloom threshold)
     const freq = mix(float(7.5), float(16.0), seed);
-    const wave = sin(uTime.mul(freq).add(seed.mul(62.83))).mul(0.5).add(0.5);
+    const wave = sin(uTime.mul(lrad(freq)).add(seed.mul(62.83))).mul(0.5).add(0.5);
     const peak = pow(wave, float(2.4));
     const twinkle = mix(float(0.35), float(1.35), peak);
 
@@ -196,7 +198,7 @@ export function createSleighTrail({ scene, uTime, team }) {
   });
   {
     const aMeta = attribute('aMeta', 'vec4');
-    const rawAge = uTime.sub(aMeta.x);
+    const rawAge = uAge.sub(aMeta.x);
     const age = max(rawAge, float(0.0));
     const u = clamp(age.div(float(RIBBON_LIFE)), float(0.0), float(1.0));
     const alive = step(float(0.0), rawAge).mul(step(u, float(0.999)));
@@ -204,7 +206,7 @@ export function createSleighTrail({ scene, uTime, team }) {
     const fadeHead = smoothstep(float(0.0), float(0.045), u);
     const fadeTail = pow(float(1.0).sub(u), float(2.2));
     const cross = exp(aMeta.y.mul(aMeta.y).mul(-5.8));
-    const shimmer = sin(aMeta.z.mul(16.0).sub(uTime.mul(4.5)).add(aMeta.w.mul(3.14))).mul(0.22).add(0.78);
+    const shimmer = sin(aMeta.z.mul(16.0).sub(uTime.mul(lrad(4.5))).add(aMeta.w.mul(3.14))).mul(0.22).add(0.78);
 
     const col = mix(vec3(1.0, 0.90, 0.65), vec3(1.0, 0.68, 0.28), u).mul(1.3);
     ribbonMat.colorNode = col;
@@ -239,7 +241,9 @@ export function createSleighTrail({ scene, uTime, team }) {
   const _side = new THREE.Vector3();
   const _upFallback = new THREE.Vector3(0, 1, 0);
 
-  function reset() {
+  // reset(seed): with a seed, also restart the RNG and ring buffer so a replay is bit-identical
+  function reset(seed) {
+    if (seed !== undefined) { rand = mulberry32(seed); writeIdx = 0; }
     for (let i = 0; i < MAX_PARTICLES; i++) {
       startArr[i * 4 + 3] = -1000;
     }

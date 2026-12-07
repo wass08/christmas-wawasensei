@@ -8,6 +8,7 @@ import {
   normalize, dot, max, pow, floor, hash, step, attribute, mx_noise_float,
 } from 'three/tsl';
 import { buildFirGeometry } from './geometry.js';
+import { rad as lrad } from '../loopNodes.js';
 
 export function createPineMaterial({ uTime, moonDir, enableSway = true, isHero = false }) {
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.91, metalness: 0.0 });
@@ -18,8 +19,8 @@ export function createPineMaterial({ uTime, moonDir, enableSway = true, isHero =
     const h = clamp(positionLocal.y.div(2.05), 0.0, 1.0);
     const bend = h.mul(h);
     const ph = aPine.z.mul(40.0);
-    const sx = sin(uTime.mul(0.85).add(ph)).mul(0.055).add(sin(uTime.mul(1.9).add(ph.mul(1.7))).mul(0.015)).mul(bend);
-    const sz = cos(uTime.mul(0.65).add(ph.mul(0.8))).mul(0.038).mul(bend);
+    const sx = sin(uTime.mul(lrad(0.85)).add(ph)).mul(0.055).add(sin(uTime.mul(lrad(1.9)).add(ph.mul(1.7))).mul(0.015)).mul(bend);
+    const sz = cos(uTime.mul(lrad(0.65)).add(ph.mul(0.8))).mul(0.038).mul(bend);
     mat.positionNode = positionLocal.add(vec3(sx, float(0.0), sz));
   }
 

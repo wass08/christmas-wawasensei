@@ -12,6 +12,7 @@ import {
   makeBox, tagGeo, mergeTagged, buildFirGeometry, buildStarGeometry,
 } from './geometry.js';
 import { createPineMaterial } from './pines.js';
+import { rad as lrad, cyc as lcyc } from '../loopNodes.js';
 
 export function buildPlaza({ scene, uTime, moonDir, r, groundY, plazaPos }) {
   const [tx, tz] = plazaPos;
@@ -165,7 +166,7 @@ export function buildPlaza({ scene, uTime, moonDir, r, groundY, plazaPos }) {
     const sd = aInfo.z;
 
     // 40s full cycle = 4 programs x 10s each, with smooth 1.8s cross-fade at the end of each slot
-    const cyclePhase = fract(uTime.div(40.0)).mul(4.0);
+    const cyclePhase = fract(uTime.mul(lcyc(1 / 40))).mul(4.0);
     const seg = floor(cyclePhase);
     const segF = fract(cyclePhase);
     const fade = smoothstep(0.82, 1.0, segF);
@@ -182,13 +183,13 @@ export function buildPlaza({ scene, uTime, moonDir, r, groundY, plazaPos }) {
     const w3 = s3.mul(oneMinusFade).add(s2.mul(fade));
 
     // Program 0: Slow spiral wave rising up the tree (rich warm gold wave preserving jewel bulb hues)
-    const helix = fract(normY.mul(2.1).sub(normAng).sub(uTime.mul(0.28)));
+    const helix = fract(normY.mul(2.1).sub(normAng).sub(uTime.mul(lcyc(0.28))));
     const helixDist = abs(helix.sub(0.5));
     const spiralBand = smoothstep(0.27, 0.0, helixDist);
     const spiralCol = mix(aCol.mul(0.52), mix(aCol, vec3(1.0, 0.80, 0.34), 0.38).mul(1.78), spiralBand);
 
     // Program 1: Gentle festive colour cascade top -> bottom (gold -> ruby -> emerald -> sapphire -> gold)
-    const cascPhase = fract(normY.mul(1.15).add(uTime.mul(0.22)));
+    const cascPhase = fract(normY.mul(1.15).add(uTime.mul(lcyc(0.22))));
     const cGold = vec3(1.12, 0.76, 0.22);
     const cRuby = vec3(1.36, 0.15, 0.09);
     const cEmerald = vec3(0.14, 1.08, 0.30);
@@ -201,12 +202,12 @@ export function buildPlaza({ scene, uTime, moonDir, r, groundY, plazaPos }) {
     const cascadeCol = mix(aCol, cascHue, 0.82).mul(cascPulse);
 
     // Program 2: Soft sparkle shimmer (champagne starlight glints dancing over warm jewel base)
-    const sp1 = pow(sin(uTime.mul(3.1).add(sd.mul(97.3))).mul(0.5).add(0.5), 8.0);
-    const sp2 = pow(sin(uTime.mul(2.0).add(sd.mul(53.1)).add(normY.mul(8.0))).mul(0.5).add(0.5), 10.0);
+    const sp1 = pow(sin(uTime.mul(lrad(3.1)).add(sd.mul(97.3))).mul(0.5).add(0.5), 8.0);
+    const sp2 = pow(sin(uTime.mul(lrad(2.0)).add(sd.mul(53.1)).add(normY.mul(8.0))).mul(0.5).add(0.5), 10.0);
     const shimmerCol = aCol.mul(0.55).add(mix(aCol, vec3(1.0, 0.92, 0.68), 0.68).mul(sp1.add(sp2).mul(1.85)));
 
     // Program 3: Warm steady breathing (classic cozy golden-champagne & ruby tide)
-    const breath = sin(uTime.mul(0.9).sub(normY.mul(1.5))).mul(0.22).add(0.96);
+    const breath = sin(uTime.mul(lrad(0.9)).sub(normY.mul(1.5))).mul(0.22).add(0.96);
     const warmCol = mix(aCol, vec3(1.0, 0.72, 0.30), 0.34).mul(breath).mul(1.12);
 
     const blended = spiralCol.mul(w0)
@@ -245,7 +246,7 @@ export function buildPlaza({ scene, uTime, moonDir, r, groundY, plazaPos }) {
     const starMat = new THREE.MeshBasicNodeMaterial();
     // Bright warm gold core tapering slightly toward tips so it blooms gracefully without turning into a giant blob
     const radial = smoothstep(0.80, 0.0, positionLocal.length());
-    const pulse = sin(uTime.mul(1.15)).mul(0.14).add(0.96);
+    const pulse = sin(uTime.mul(lrad(1.15))).mul(0.14).add(0.96);
     starMat.colorNode = mix(vec3(1.0, 0.68, 0.18), vec3(1.0, 0.92, 0.62), radial).mul(pulse).mul(3.35);
     const star = new THREE.Mesh(starGeo, starMat);
     star.position.y = starY;
@@ -283,7 +284,7 @@ export function buildPlaza({ scene, uTime, moonDir, r, groundY, plazaPos }) {
     });
     const rDist = positionLocal.length();
     const rFade = pow(smoothstep(mainLen, 0.18, rDist), 2.1);
-    const rayPulse = sin(uTime.mul(1.15).sub(0.35)).mul(0.20).add(0.88);
+    const rayPulse = sin(uTime.mul(lrad(1.15)).sub(0.35)).mul(0.20).add(0.88);
     rayMat.colorNode = vec3(1.0, 0.82, 0.36).mul(rFade).mul(rayPulse).mul(2.15);
     rayMat.opacityNode = rFade.mul(0.62);
     const starRays = new THREE.Mesh(rayGeo, rayMat);
@@ -420,7 +421,7 @@ export function buildPlaza({ scene, uTime, moonDir, r, groundY, plazaPos }) {
   if (lanternGlassParts.length) {
     const lGeo = mergeTagged(lanternGlassParts.map((g) => tagGeo(g, [1, 0.64, 0.24], MAT_ACCENT)));
     const lMat = new THREE.MeshBasicNodeMaterial();
-    const flick = sin(uTime.mul(2.1).add(positionWorld.x.mul(1.7))).mul(0.06).add(0.96);
+    const flick = sin(uTime.mul(lrad(2.1)).add(positionWorld.x.mul(1.7))).mul(0.06).add(0.96);
     lMat.colorNode = vec3(1.0, 0.62, 0.24).mul(flick).mul(3.6);
     bigTree.add(new THREE.Mesh(lGeo, lMat));
   }
@@ -436,7 +437,7 @@ export function buildPlaza({ scene, uTime, moonDir, r, groundY, plazaPos }) {
   scene.add(bigTree);
   const update = (t) => {
     // Gentle synchronized breathing of the plaza tree fill light
-    treeLight.intensity = 16.5 + Math.sin(t * 0.9) * 3.0;
+    treeLight.intensity = 16.5 + Math.sin(t * lrad(0.9)) * 3.0;
   };
   return { bigTree, lightSpills, update };
 }

@@ -14,6 +14,7 @@ import { buildPlaza } from './world/plaza.js';
 import { buildChurch } from './world/church.js';
 import { buildGarlandsAndDecor } from './world/garlands.js';
 import { createGroundMap, MAP_BOUNDS } from './world/groundMap.js';
+import { rad as lrad, cyc as lcyc, drift as ldrift, LOOP_T } from './loopNodes.js';
 
 export const MOON_DIR = new THREE.Vector3(0.5, 0.2, -1).normalize();
 
@@ -71,7 +72,7 @@ export function createWorld({ scene, uTime }) {
   {
     const dist = length(positionWorld.sub(cameraPosition));
     const h = positionWorld.y;
-    const n = fbm3(positionWorld.mul(vec3(0.025, 0.06, 0.025)).add(vec3(uTime.mul(0.15), 0, uTime.mul(0.05)))).mul(0.6).add(1.0);
+    const n = fbm3(positionWorld.mul(vec3(0.025, 0.06, 0.025)).add(ldrift(uTime, [0.15, 0, 0.05]))).mul(0.6).add(1.0);
     const dens = float(0.0072).mul(exp(max(h, 0.0).mul(-0.06))).mul(n);
     const factor = clamp(float(1).sub(exp(dens.mul(dist).negate())), 0, 1);
     const baseWarmFog = vec3(0.9, 0.45, 0.18).mul(exp(max(h, 0).mul(-0.25))).mul(0.06);
@@ -91,7 +92,7 @@ export function createWorld({ scene, uTime }) {
     const sd = dir.mul(220.0), cell = floor(sd), f = fract(sd).sub(0.5);
     const h = hash(cell.x.add(cell.y.mul(157.0)).add(cell.z.mul(113.0)));
     const star = smoothstep(0.3, 0.0, length(f)).mul(step(0.993, h)).mul(smoothstep(0.08, 0.5, dir.y));
-    c = c.add(vec3(0.8, 0.85, 1.0).mul(star).mul(sin(uTime.mul(h.mul(4.0).add(1.0)).add(h.mul(80.0))).mul(0.35).add(0.75)).mul(1.4));
+    c = c.add(vec3(0.8, 0.85, 1.0).mul(star).mul(sin(uTime.mul(lrad(h.mul(4.0).add(1.0))).add(h.mul(80.0))).mul(0.35).add(0.75)).mul(1.4));
     // moon disc with maria
     const mu = dot(dir, moonDir), R = 0.042;
     const ang = (() => { const d = dir.sub(moonDir.mul(mu)); return length(d); })();
@@ -104,7 +105,7 @@ export function createWorld({ scene, uTime }) {
     c = mix(c, moon, disc);
     // high cloud bands drifting across, veiling the moon a little
     const cp = dir.xz.div(max(dir.y, 0.04)).mul(0.35);
-    const cl = smoothstep(0.0, 0.6, fbm3(vec3(cp.x.add(uTime.mul(0.006)), cp.y, uTime.mul(0.004)))).mul(smoothstep(0.0, 0.12, dir.y));
+    const cl = smoothstep(0.0, 0.6, fbm3(vec3(cp.x, cp.y, 0).add(ldrift(uTime, [0.006, 0, 0.004])))).mul(smoothstep(0.0, 0.12, dir.y));
     const cloudCol = skyColor(dir).mul(1.3).add(vec3(0.6, 0.62, 0.7).mul(pow(max(mu, 0), 18.0)).mul(0.8));
     c = mix(c, cloudCol, cl.mul(0.85));
     mat.colorNode = c;
@@ -172,7 +173,7 @@ export function createWorld({ scene, uTime }) {
       const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false });
       const seed = r() * 100;
       const q = uv().sub(0.5).mul(2.0);
-      const n = fbm3(vec3(q.mul(1.4), float(seed).add(uTime.mul(0.03))));
+      const n = fbm3(vec3(q.mul(1.4), float(seed)).add(ldrift(uTime, [0, 0, 0.03])));
       const blob = smoothstep(1.0, 0.15, length(q.mul(vec2(1.0, 1.7))).add(n.mul(0.55)));
       const lit = smoothstep(-0.4, 0.8, q.x.mul(0.6).add(q.y.mul(0.8)).add(n));      // moon side brighter
       m.colorNode = mix(vec3(0.12, 0.14, 0.2), vec3(0.42, 0.45, 0.55), lit);
@@ -197,14 +198,29 @@ export function createWorld({ scene, uTime }) {
     const h1 = hash(i.mul(1.13)), h2 = hash(i.mul(2.71).add(4.0)), h3 = hash(i.mul(3.97).add(9.0)), h4 = hash(i.mul(5.3).add(2.0));
     const box = vec3(90, 34, 70), base = vec3(-45, 0, -50);
     const fall = mix(0.8, 1.6, h4);
-    const px = fract(h1.add(uTime.mul(0.004).mul(h4))).mul(box.x).add(base.x).add(sin(uTime.mul(0.7).add(h3.mul(40))).mul(0.4));
-    const py = fract(h2.sub(uTime.mul(fall).div(box.y))).mul(box.y).add(base.y);
-    const pz = h3.mul(box.z).add(base.z).add(cos(uTime.mul(0.5).add(h1.mul(30))).mul(0.4));
+    const sway = sin(uTime.mul(lrad(0.7)).add(h3.mul(40))).mul(0.4);
+    const pz = h3.mul(box.z).add(base.z).add(cos(uTime.mul(lrad(0.5)).add(h1.mul(30))).mul(0.4));
+    let px, py, ends = float(1);
+    if (!LOOP_T) {
+      px = fract(h1.add(uTime.mul(0.004).mul(h4))).mul(box.x).add(base.x).add(sway);
+      py = fract(h2.sub(uTime.mul(fall).div(box.y))).mul(box.y).add(base.y);
+    } else {
+      // Loop: each flake keeps its own fall speed and falls its own span (fall * T, inside the
+      // 34 m box) exactly once per loop, fading in at the top and out at the bottom; the slow
+      // sideways drift becomes one gentle swing per loop.
+      const W = (Math.PI * 2) / LOOP_T;
+      const h5 = hash(i.mul(7.7).add(5.0));
+      const span = fall.mul(LOOP_T);
+      const u = fract(h2.add(uTime.div(LOOP_T)));
+      px = fract(h1.add(sin(uTime.mul(W).add(h3.mul(6.2832))).mul(h4.mul(0.004 / W)))).mul(box.x).add(base.x).add(sway);
+      py = float(1).sub(u).mul(span).add(base.y).add(h5.mul(max(box.y.sub(span), 0.0)));
+      ends = smoothstep(0.0, 0.06, u).mul(smoothstep(1.0, 0.94, u));
+    }
     m.positionNode = vec3(px, py, pz);
     m.scaleNode = mix(0.05, 0.11, h4);
     const rr = length(uv().sub(0.5));
     m.colorNode = vec3(0.85, 0.88, 0.96);
-    m.opacityNode = smoothstep(0.5, 0.0, rr).mul(0.8);
+    m.opacityNode = smoothstep(0.5, 0.0, rr).mul(0.8).mul(ends);
     const snow = new THREE.Sprite(m);
     snow.count = N; snow.frustumCulled = false;
     scene.add(snow);
@@ -213,7 +229,13 @@ export function createWorld({ scene, uTime }) {
   return {
     village,
     update(t, dt) {
-      for (const c of clouds) { c.position.x += c.userData.vx * dt; if (c.position.x > 85) c.position.x -= 170; }
+      if (LOOP_T) {
+        // constant drift can't loop: one slow swing per loop at the same speed instead
+        const W = (Math.PI * 2) / LOOP_T;
+        for (const c of clouds) c.position.x = c.userData.x0 + (c.userData.vx / W) * Math.sin(W * t);
+      } else {
+        for (const c of clouds) { c.position.x += c.userData.vx * dt; if (c.position.x > 85) c.position.x -= 170; }
+      }
       village.update(t, dt);
     },
   };
@@ -277,7 +299,7 @@ function buildVillage({ scene, uTime, moonDir }) {
     const q = uv().sub(0.5).mul(2.0);
     const rad = length(q.mul(vec2(1.0, 1.35)));
     const soft = pow(smoothstep(1.0, 0.0, rad), 2.2);
-    const breath = sin(uTime.mul(0.85)).mul(0.08).add(0.95);
+    const breath = sin(uTime.mul(lrad(0.85))).mul(0.08).add(0.95);
     m.colorNode = vec3(1.0, 0.56, 0.20).mul(breath);
     m.opacityNode = soft.mul(0.11);
     const plazaHaze = new THREE.Sprite(m);
@@ -315,11 +337,11 @@ function buildVillage({ scene, uTime, moonDir }) {
       });
       const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false });
       const b = instancedBufferAttribute(new THREE.InstancedBufferAttribute(base, 4));
-      const u = fract(uTime.mul(0.11).add(b.w));
-      m.positionNode = b.xyz.add(vec3(u.mul(u).mul(6.0).add(sin(uTime.mul(0.5).add(b.w.mul(9.0))).mul(0.3).mul(u)), u.mul(8.0), u.mul(-1.5)));
+      const u = fract(uTime.mul(lcyc(0.11)).add(b.w));
+      m.positionNode = b.xyz.add(vec3(u.mul(u).mul(6.0).add(sin(uTime.mul(lrad(0.5)).add(b.w.mul(9.0))).mul(0.3).mul(u)), u.mul(8.0), u.mul(-1.5)));
       m.scaleNode = u.mul(4.5).add(0.7);
       const q = uv().sub(0.5).mul(2.0);
-      const n = fbm3(vec3(q.mul(1.5), b.w.mul(10.0).add(uTime.mul(0.2))));
+      const n = fbm3(vec3(q.mul(1.5), b.w.mul(10.0)).add(ldrift(uTime, [0, 0, 0.2])));
       m.colorNode = vec3(0.3, 0.31, 0.36);
       m.opacityNode = smoothstep(1.0, 0.1, length(q).add(n.mul(0.5))).mul(0.2).mul(smoothstep(0.0, 0.08, u)).mul(pow(float(1).sub(u), 1.5));
       const smoke = new THREE.Sprite(m);
