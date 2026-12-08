@@ -89,6 +89,7 @@ function createSteamRibbonMaterial({
   topStart = 0.44,
   topMinCut = 0.72,
   topMaxCut = 0.99,
+  loopT = 0,
 }) {
   const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
@@ -96,6 +97,9 @@ function createSteamRibbonMaterial({
     side: THREE.DoubleSide,
     blending: THREE.NormalBlending,
   });
+
+  const snapRad = (w) => (loopT > 0 ? (Math.max(1, Math.round((w * loopT) / (Math.PI * 2))) * Math.PI * 2) / loopT : w);
+  const snapCyc = (c) => (loopT > 0 ? Math.max(1, Math.round(c * loopT)) / loopT : c);
 
   const st = uv();
   const h = st.y;                         // 0 = liquid surface, 1 = top dissipation
@@ -105,15 +109,15 @@ function createSteamRibbonMaterial({
 
   // ---- 1. Slow Traveling Upward S-Curve Meander + Split/Merge + Cold-Window Draft ----
   const hBend = pow(h, 1.15);
-  const wave1 = sin(h.mul(5.4).sub(t.mul(0.62)).add(fSeed)).mul(float(swayAmp));
-  const wave2 = cos(h.mul(2.9).sub(t.mul(0.34)).add(fSeed.mul(2.1))).mul(float(swayAmp * 0.80));
-  const waveZ = sin(h.mul(4.1).sub(t.mul(0.50)).add(fSeed.mul(1.6))).mul(float(swayAmp * 0.75));
+  const wave1 = sin(h.mul(5.4).sub(t.mul(snapRad(0.62))).add(fSeed)).mul(float(swayAmp));
+  const wave2 = cos(h.mul(2.9).sub(t.mul(snapRad(0.34))).add(fSeed.mul(2.1))).mul(float(swayAmp * 0.80));
+  const waveZ = sin(h.mul(4.1).sub(t.mul(snapRad(0.50))).add(fSeed.mul(1.6))).mul(float(swayAmp * 0.75));
 
   // Optional secondary-wisp split/merge lateral drift (smoothly peels away, curls, then rejoins!)
-  const splitWave = sin(t.mul(0.27).add(float(splitPhase)))
-    .mul(sin(t.mul(0.14).add(float(splitPhase * 1.7)).add(0.9)).mul(0.45).add(0.55));
+  const splitWave = sin(t.mul(snapRad(0.27)).add(float(splitPhase)))
+    .mul(sin(t.mul(snapRad(0.14)).add(float(splitPhase * 1.7)).add(0.9)).mul(0.45).add(0.55));
   const splitX = splitWave.mul(float(splitAmp)).mul(pow(h, 0.85));
-  const splitZ = cos(t.mul(0.23).add(float(splitPhase))).mul(float(splitAmp * 0.42)).mul(pow(h, 0.95));
+  const splitZ = cos(t.mul(snapRad(0.23)).add(float(splitPhase))).mul(float(splitAmp * 0.42)).mul(pow(h, 0.95));
 
   // Occasional gentle cold-window convection draft wafting across (+X) and slightly forward (+Z)
   const draftPow = pow(h, 1.32);
@@ -137,30 +141,55 @@ function createSteamRibbonMaterial({
 
   // Gentle vertical stretch as warm vapor rises and thins out
   const hStretch = h.div(float(1.0).add(h.mul(0.32)));
-  const yFlow = hStretch.mul(float(height * 3.4 * noiseFreq)).sub(t.mul(float(riseSpeed * 3.4 * noiseFreq)));
   const xFlow = st.x.mul(float(0.85 * noiseFreq));
 
-  // Fetch 1: Asymmetric 2D curl-angle flow field (angled coords prevent any vertical chevron symmetry!)
-  const warpUV = vec2(
-    xFlow.mul(0.46).add(yFlow.mul(0.11)).add(fSeed.mul(0.173)).add(t.mul(0.014)),
-    yFlow.mul(0.42).sub(xFlow.mul(0.09)).add(fSeed.mul(0.291)),
-  );
-  const wTex = texture(noiseTile, warpUV);
-  const ang1 = wTex.r.mul(6.2831853).add(t.mul(0.16));
-  const ang2 = wTex.b.mul(6.2831853).sub(t.mul(0.22));
-  const curl1 = vec2(cos(ang1), sin(ang1));
-  const curl2 = vec2(cos(ang2), sin(ang2));
-
-  // Laminar near cocoa rim -> rich looping curls & stretching wisps mid-to-upper plume
-  const curlGrow = mix(float(0.06), float(0.42), pow(h, 0.80));
-  const filamentUV = vec2(xFlow.mul(0.56).add(yFlow.mul(0.08)), yFlow.mul(0.44))
-    .add(curl1.mul(curlGrow))
-    .add(curl2.mul(curlGrow.mul(0.40)))
-    .add(vec2(fSeed.mul(0.317), fSeed.mul(0.113)));
+  let warpUV, filamentUV, fTex2UV;
+  if (loopT > 0) {
+    // Exact integer-tile UV scrolling over [0, loopT] so tileable noiseTile wraps seamlessly at t = T!
+    const yBase = hStretch.mul(float(height * 3.4 * noiseFreq));
+    const warpRateY = snapCyc(riseSpeed * 3.4 * noiseFreq * 0.42);
+    const filRateY = snapCyc(riseSpeed * 3.4 * noiseFreq * 0.44);
+    const fineRateY = snapCyc(0.08);
+    warpUV = vec2(
+      xFlow.mul(0.46).add(yBase.mul(0.11)).add(fSeed.mul(0.173)),
+      yBase.mul(0.42).sub(xFlow.mul(0.09)).sub(t.mul(warpRateY)).add(fSeed.mul(0.291)),
+    );
+    const wTexLoop = texture(noiseTile, warpUV);
+    const ang1L = wTexLoop.r.mul(6.2831853).add(t.mul(snapRad(0.16)));
+    const ang2L = wTexLoop.b.mul(6.2831853).sub(t.mul(snapRad(0.22)));
+    const curl1L = vec2(cos(ang1L), sin(ang1L));
+    const curl2L = vec2(cos(ang2L), sin(ang2L));
+    const curlGrowL = mix(float(0.06), float(0.42), pow(h, 0.80));
+    filamentUV = vec2(xFlow.mul(0.56).add(yBase.mul(0.08)), yBase.mul(0.44).sub(t.mul(filRateY)))
+      .add(curl1L.mul(curlGrowL))
+      .add(curl2L.mul(curlGrowL.mul(0.40)))
+      .add(vec2(fSeed.mul(0.317), fSeed.mul(0.113)));
+    // Use integer 2.0 scale on filamentUV so 2.0 * integer scroll = exact integer wrap!
+    fTex2UV = filamentUV.mul(2.0).add(vec2(0.31, t.mul(-fineRateY)));
+    var curl1 = curl1L;
+    var curl2 = curl2L;
+  } else {
+    const yFlow = hStretch.mul(float(height * 3.4 * noiseFreq)).sub(t.mul(float(riseSpeed * 3.4 * noiseFreq)));
+    warpUV = vec2(
+      xFlow.mul(0.46).add(yFlow.mul(0.11)).add(fSeed.mul(0.173)).add(t.mul(0.014)),
+      yFlow.mul(0.42).sub(xFlow.mul(0.09)).add(fSeed.mul(0.291)),
+    );
+    const wTex = texture(noiseTile, warpUV);
+    const ang1 = wTex.r.mul(6.2831853).add(t.mul(0.16));
+    const ang2 = wTex.b.mul(6.2831853).sub(t.mul(0.22));
+    var curl1 = vec2(cos(ang1), sin(ang1));
+    var curl2 = vec2(cos(ang2), sin(ang2));
+    const curlGrow = mix(float(0.06), float(0.42), pow(h, 0.80));
+    filamentUV = vec2(xFlow.mul(0.56).add(yFlow.mul(0.08)), yFlow.mul(0.44))
+      .add(curl1.mul(curlGrow))
+      .add(curl2.mul(curlGrow.mul(0.40)))
+      .add(vec2(fSeed.mul(0.317), fSeed.mul(0.113)));
+    fTex2UV = filamentUV.mul(1.85).add(vec2(0.31, t.mul(-0.08)));
+  }
 
   // Fetch 2: Multi-octave smooth vapor FBM + wispy filigree (ZERO closed topographic contour rings!)
   const fTex = texture(noiseTile, filamentUV);
-  const fTex2 = texture(noiseTile, filamentUV.mul(1.85).add(vec2(0.31, t.mul(-0.08))));
+  const fTex2 = texture(noiseTile, fTex2UV);
   const shredNoise = fTex.r;
 
   // Single organic curling sinuous vapor core
@@ -233,7 +262,7 @@ function createSteamRibbonMaterial({
  * secondary wisp, and a cross-depth ~22 cm tendril).
  * Mobile: 2 lightweight ribbons (primary tall plume + fainter splitting/merging wisp).
  */
-export function createSteam({ layout, isMobile = false, baseCameraYaw = 0.78 } = {}) {
+export function createSteam({ layout, isMobile = false, baseCameraYaw = 0.78, loopT = 0 } = {}) {
   const group = new THREE.Group();
   const uTime = uniform(0);
   const uPush = uniform(new THREE.Vector2(0, 0));
@@ -302,6 +331,7 @@ export function createSteam({ layout, isMobile = false, baseCameraYaw = 0.78 } =
       topStart: cfg.topStart,
       topMinCut: cfg.topMinCut,
       topMaxCut: cfg.topMaxCut,
+      loopT,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(cfg.ox, 0, cfg.oz);
@@ -325,6 +355,18 @@ export function createSteam({ layout, isMobile = false, baseCameraYaw = 0.78 } =
     },
     update(t, dt) {
       uTime.value = t;
+      if (loopT > 0) {
+        uPush.value.set(0, 0);
+        const w = (Math.PI * 2) / loopT;
+        const gustEnv = Math.max(0, Math.sin(t * w + 0.5) * Math.sin(t * w + 1.9) + 0.12);
+        const gust = gustEnv * gustEnv;
+        const swayDir = 0.65 + 0.35 * Math.sin(t * w + 0.8);
+        uDraft.value.set(
+          gust * 0.058 * swayDir + Math.sin(t * w) * 0.010,
+          gust * 0.028 + Math.cos(t * w) * 0.005,
+        );
+        return;
+      }
       pushCur.lerp(pushTarget, 1 - Math.exp(-dt * 2.8));
       pushTarget.multiplyScalar(Math.exp(-dt * 1.8));
       uPush.value.copy(pushCur);

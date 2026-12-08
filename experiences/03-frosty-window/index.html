@@ -53,13 +53,48 @@
     }
     body.ready .hint { opacity: 1; }
     body.touched .hint { opacity: 0; }
-    html.no-ui .hint { display: none !important; }
+    .sound-wrap {
+      position: fixed; z-index: 10; left: 50%; bottom: max(3.2vmin, 18px);
+      transform: translateX(-50%);
+      display: flex; padding: 3px; border-radius: 999px;
+      background: rgba(6, 9, 18, 0.28); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      border: 1px solid rgba(217, 184, 120, 0.16);
+      opacity: 0; transition: opacity 1.6s ease 0.6s;
+    }
+    body.ready .sound-wrap { opacity: 1; }
+    .sound-wrap button {
+      all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 11px; border-radius: 999px;
+      font: 500 10px/1 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.2em; text-transform: uppercase;
+      color: rgba(217, 184, 120, 0.62); transition: color 0.25s ease, background 0.25s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .sound-wrap button:hover { color: #f4ecdf; }
+    .sound-wrap button[aria-pressed="true"] { color: #f4ecdf; background: rgba(217, 184, 120, 0.16); }
+    .sound-wrap button:focus-visible { outline: 1px solid rgba(217, 184, 120, 0.6); outline-offset: 1px; }
+    .sound-wrap svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .sound-wrap button[aria-pressed="false"] .snd-wave { opacity: 0.22; }
+    @media (max-width: 600px) {
+      .sound-wrap { left: auto; right: max(3.2vmin, 18px); bottom: auto; top: max(3.2vmin, 18px); transform: none; }
+    }
+    html.no-ui .hint, html.xmas-no-ui .hint,
+    html.no-ui .sound-wrap, html.xmas-no-ui .sound-wrap { display: none !important; }
   </style>
   <script>(function(){var q=new URLSearchParams(location.search);if(q.has('loop')||q.get('ui')==='0')document.documentElement.classList.add('no-ui');})();</script>
 </head>
 <body>
   <div id="app" data-testid="scene-root"></div>
   <div class="hint" data-testid="hint">Hold to breathe · drag to draw</div>
+  <div class="sound-wrap">
+    <button type="button" data-testid="sound-toggle" aria-pressed="true" aria-label="Toggle sound">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M2.5 6.2H5.2L8.8 3.2V12.8L5.2 9.8H2.5Z" />
+        <path class="snd-wave" d="M11.2 5.6C12.2 6.6 12.2 9.4 11.2 10.4" />
+        <path class="snd-wave" d="M13.1 4.0C14.8 5.9 14.8 10.1 13.1 12.0" />
+      </svg>
+      <span class="snd-label">Sound</span>
+    </button>
+  </div>
   <h1 class="title" data-testid="title"><span class="title-name">Christmas Experience</span> <span class="title-num">#3</span></h1>
   <img class="brand" data-testid="brand-logo" src="/brand/wawasensei-white.png" alt="Wawa Sensei" draggable="false" />
   <script type="module" src="/src/main.js"></script>

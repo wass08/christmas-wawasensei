@@ -169,23 +169,34 @@ const smax = (a, b, k) => {
  * u: { coc, aspect, gain, focusDist, tanHalfFov, resY, time }
  * baseTex: depth-encoded street render target texture for real foreground silhouette occlusion
  */
-export function createBokeh(lights, u, { snow = false, baseTex = null, isMobile = false } = {}) {
+export function createBokeh(lights, u, { snow = false, baseTex = null, isMobile = false, loopT = 0 } = {}) {
   const { noiseTile } = getSharedNoiseTextures();
   const n = lights.length;
   const pa = new Float32Array(n * 4);
   const ca = new Float32Array(n * 4);
-  const sa = new Float32Array(n * 2); // x = physical radius (m), y = random seed
+  const sa = new Float32Array(n * 4); // x = physRadius, y = seed, z = animRate1, w = animRate2
+
+  const snapRad = (w) => (loopT > 0 ? (Math.max(1, Math.round((w * loopT) / (Math.PI * 2))) * Math.PI * 2) / loopT : w);
+  const snapCyc = (c) => (loopT > 0 ? Math.max(1, Math.round(c * loopT)) / loopT : c);
 
   lights.forEach((l, k) => {
-    pa.set([...l.p, l.tw ?? -1], k * 4);
+    const ph = l.tw ?? -1;
+    pa.set([...l.p, ph], k * 4);
     ca.set([...l.c, l.i], k * 4);
-    sa.set([l.r ?? (snow ? 0.006 : 0.008), ((k * 0.6180339887) % 1)], k * 2);
+    const rate1 = snow
+      ? snapCyc(0.028 + Math.max(0, ph) * 0.024)
+      : snapRad(1.2 + Math.max(0, ph) * 2.0);
+    const rate2 = snow
+      ? snapRad(0.32 + Math.max(0, ph) * 0.28)
+      : snapRad(3.2 + Math.max(0, ph) * 2.5);
+    sa.set([l.r ?? (snow ? 0.006 : 0.008), ((k * 0.6180339887) % 1), rate1, rate2], k * 4);
   });
 
   const posAttr = new THREE.InstancedBufferAttribute(pa, 4);
   const iP = instancedBufferAttribute(posAttr);
   const iC = instancedBufferAttribute(new THREE.InstancedBufferAttribute(ca, 4));
-  const iS = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sa, 2));
+  const iS = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sa, 4));
+  const uClk = u.time ?? time;
 
   const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
@@ -196,11 +207,12 @@ export function createBokeh(lights, u, { snow = false, baseTex = null, isMobile 
 
   const worldPos = Fn(() => {
     if (!snow) return iP.xyz;
-    // Gently drifting snow flakes in 3D space outside the window
+    // Gently drifting snow flakes in 3D space outside the window (snapped to whole cycles in loop mode)
     const ph = iP.w;
-    const speed = float(0.028).add(ph.mul(0.024));
-    const y = fract(ph.mul(7.31).sub(time.mul(speed))).mul(7.2).sub(2.4);
-    const sway = sin(time.mul(float(0.32).add(ph.mul(0.28))).add(ph.mul(41.0))).mul(0.26);
+    const speed = iS.z;
+    const swayRate = iS.w;
+    const y = fract(ph.mul(7.31).sub(uClk.mul(speed))).mul(7.2).sub(2.4);
+    const sway = sin(uClk.mul(swayRate).add(ph.mul(41.0))).mul(0.26);
     const x = iP.x.add(sway);
     return vec3(x, y, iP.z);
   });
@@ -295,12 +307,12 @@ export function createBokeh(lights, u, { snow = false, baseTex = null, isMobile 
       dustFactor = float(1.0).add(mottle.mul(pointness)).sub(dSpeck1.add(dSpeck2).mul(pointness));
     }
 
-    // ---- 5. Subtle Organic Bulb Twinkle (scintillation / filament shimmer) ----
+    // ---- 5. Subtle Organic Bulb Twinkle (scintillation / filament shimmer, loop-snapped when loopT > 0) ----
     const tw = select(
       iP.w.lessThan(0.0),
       float(1.0),
-      sin(time.mul(float(1.2).add(iP.w.mul(2.0))).add(iP.w.mul(47.0))).mul(0.10)
-        .add(sin(time.mul(float(3.2).add(iP.w.mul(2.5))).add(iP.w.mul(19.0))).mul(0.045))
+      sin(uClk.mul(iS.z).add(iP.w.mul(47.0))).mul(0.10)
+        .add(sin(uClk.mul(iS.w).add(iP.w.mul(19.0))).mul(0.045))
         .add(0.93),
     );
 

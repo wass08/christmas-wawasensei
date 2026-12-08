@@ -109,22 +109,29 @@ export function createCeramicMaterial(isMobile = false) {
  * Rich, velvety dark hot chocolate surface with animated thermal convection foam eddies,
  * creamy meniscus froth collar, micro-bubbles, and fine cocoa powder dusting.
  */
-export function createCocoaMaterial(uTime, isMobile = false) {
+export function createCocoaMaterial(uTime, isMobile = false, loopT = 0) {
   const m = isMobile ? new THREE.MeshStandardNodeMaterial() : new THREE.MeshPhysicalNodeMaterial();
   const { noiseTile, hoarTile } = getSharedNoiseTextures();
   const st = uv().sub(0.5).mul(2.0);
   const rNorm = length(st);
   const p = positionLocal;
 
-  const angle = uTime.mul(0.032);
+  const loopPhase = loopT > 0 ? uTime.mul((Math.PI * 2) / loopT) : null;
+  const angle = loopT > 0 ? sin(loopPhase).mul(0.08) : uTime.mul(0.032);
   const ca = cos(angle);
   const sa = sin(angle);
   const rotSt = vec2(st.x.mul(ca).sub(st.y.mul(sa)), st.x.mul(sa).add(st.y.mul(ca)));
 
   // Fast 2D texture domain-warped creamy foam marbling (3 lookups total, zero 3D Worley/Perlin!)
-  const wTex = texture(noiseTile, rotSt.mul(0.28).add(vec2(uTime.mul(0.004), uTime.mul(-0.003))));
+  const driftA = loopT > 0
+    ? vec2(sin(loopPhase).mul(0.014), cos(loopPhase).mul(0.010))
+    : vec2(uTime.mul(0.004), uTime.mul(-0.003));
+  const driftB = loopT > 0
+    ? vec2(float(0.17), sin(loopPhase.add(1.1)).mul(0.010))
+    : vec2(float(0.17), uTime.mul(0.003));
+  const wTex = texture(noiseTile, rotSt.mul(0.28).add(driftA));
   const warped = rotSt.add(wTex.rg.sub(0.5).mul(0.58));
-  const swTex = texture(noiseTile, warped.mul(0.42).add(vec2(0.17, uTime.mul(0.003))));
+  const swTex = texture(noiseTile, warped.mul(0.42).add(driftB));
   const swirlA = swTex.r.mul(0.56).add(swTex.g.mul(0.30)).add(swTex.b.mul(0.14));
   const swirlB = swTex.b.mul(0.6).add(swTex.a.mul(0.4));
 

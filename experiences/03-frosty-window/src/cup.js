@@ -37,7 +37,7 @@ function getSillSurface(layout, z) {
 }
 
 /** @returns {Promise<{ group: THREE.Group, update(t: number, dt: number): void }>} */
-export async function createCup({ layout, scene, camera, renderer, isMobile, frame }) {
+export async function createCup({ layout, scene, camera, renderer, isMobile, frame, loopT = 0 }) {
   const group = new THREE.Group();
   group.name = 'hot-chocolate-cup';
 
@@ -88,7 +88,7 @@ export async function createCup({ layout, scene, camera, renderer, isMobile, fra
 
   // ---- 3. Hot Chocolate Liquid Surface with Upward Capillary Meniscus & Swirling Foam ----
   const cocoaGeo = createCocoaSurfaceGeometry(isMobile ? 32 : 56, isMobile ? 10 : 18);
-  const cocoaMat = createCocoaMaterial(uTime, isMobile);
+  const cocoaMat = createCocoaMaterial(uTime, isMobile, loopT);
   const cocoaMesh = new THREE.Mesh(cocoaGeo, cocoaMat);
   cocoaMesh.name = 'cocoa-surface';
   mugRoot.add(cocoaMesh);
@@ -132,7 +132,7 @@ export async function createCup({ layout, scene, camera, renderer, isMobile, fra
   // Oblique camera looks from (+0.185, +0.078, +0.495) toward the mug at (-0.228, -0.09, +0.092):
   // Vector from mug to camera in XZ is (+0.413, +0.403) -> yaw ≈ atan2(0.413, 0.403) ≈ 0.79 rad!
   const baseCameraYaw = Math.atan2(0.185 - cupX, 0.495 - cupZ);
-  const steam = createSteam({ layout, isMobile, baseCameraYaw });
+  const steam = createSteam({ layout, isMobile, baseCameraYaw, loopT });
   steamAnchor.add(steam.group);
 
   // ---- 7. Subtle Pointer / Hand Breeze Interaction ----
@@ -142,7 +142,7 @@ export async function createCup({ layout, scene, camera, renderer, isMobile, fra
   const steamWorldPos = new THREE.Vector3();
   const steamScreenPos = new THREE.Vector3();
 
-  if (!isMobile) {
+  if (!isMobile && !(loopT > 0)) {
     window.addEventListener('pointermove', (e) => {
       const nx = (e.clientX / window.innerWidth) * 2 - 1;
       const ny = -(e.clientY / window.innerHeight) * 2 + 1;
@@ -164,6 +164,11 @@ export async function createCup({ layout, scene, camera, renderer, isMobile, fra
     }, { passive: true });
   }
 
+  const snapRad = (w) => (loopT > 0 ? (Math.max(1, Math.round((w * loopT) / (Math.PI * 2))) * Math.PI * 2) / loopT : w);
+  const fBob = snapRad(0.85);
+  const fRock = snapRad(0.62);
+  const fRz = snapRad(0.54);
+
   function update(t, dt) {
     uTime.value = t;
     steam.update(t, dt);
@@ -171,11 +176,11 @@ export async function createCup({ layout, scene, camera, renderer, isMobile, fra
     // Subtle tranquil thermal bobbing & micro-rocking of the floating mini marshmallows
     for (let i = 0; i < marshmallows.length; i++) {
       const { mesh, sp } = marshmallows[i];
-      const bob = Math.sin(t * 0.85 + sp.phase) * 0.00028;
-      const rock = Math.cos(t * 0.62 + sp.phase * 1.3) * 0.028;
+      const bob = Math.sin(t * fBob + sp.phase) * 0.00028;
+      const rock = Math.cos(t * fRock + sp.phase * 1.3) * 0.028;
       mesh.position.y = MUG.liquidY + sp.yOff + bob;
       mesh.rotation.x = sp.rx + rock;
-      mesh.rotation.z = sp.rz + Math.sin(t * 0.54 + sp.phase) * 0.022;
+      mesh.rotation.z = sp.rz + Math.sin(t * fRz + sp.phase) * 0.022;
     }
   }
 

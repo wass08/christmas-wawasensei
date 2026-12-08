@@ -110,7 +110,7 @@ export function computeVoiceParams({
  * @param {number} [options.seed=2026] - Deterministic PRNG seed
  * @param {boolean} [options.ambience=true] - Enable muffled street & cozy room bed
  */
-export function createSfx(ctx, { seed = 2026, ambience = true } = {}) {
+export function createSfx(ctx, { seed = 2026, ambience = true, loopMode = false } = {}) {
   const sr = ctx.sampleRate;
   const rng = mulberry32(seed);
 
@@ -682,7 +682,7 @@ export function createSfx(ctx, { seed = 2026, ambience = true } = {}) {
       lastFrostAt = t;
     }
 
-    if (ambienceLevel > 0.01) {
+    if (ambienceLevel > 0.01 && !loopMode) {
       if (simClock >= nextBellAt) {
         triggerDistantBell({ at: t + 0.02, level: 0.28 + rng() * 0.10 });
         nextBellAt = simClock + 13.5 + rng() * 5.0;

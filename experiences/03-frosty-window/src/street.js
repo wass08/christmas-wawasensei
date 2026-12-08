@@ -50,7 +50,7 @@ const JEWEL_BULBS = [
   [0.03, 0.68, 0.16],  // restrained pine emerald green
 ];
 
-export function createStreet({ seed = 23 } = {}) {
+export function createStreet({ seed = 23, loopT = 0 } = {}) {
   const r = rng(seed);
   const base = new THREE.Scene();
   const lights = [];
@@ -69,9 +69,9 @@ export function createStreet({ seed = 23 } = {}) {
   // Realistic log-normal bulb intensity variation: deep dim recessed bulbs + luminous hero bulbs
   const bulbEnergy = (baseI) => baseI * (0.24 + Math.pow(r(), 2.0) * 2.15);
 
-  // Analytic night lighting: deep dark velvet midnight shadows + localized warm tungsten pools
+  // Analytic night lighting: atmospheric moonlit winter street shadows + localized warm tungsten pools
   const lit = (albedo, n, extra = vec3(0)) => {
-    let acc = vec3(0.0010, 0.0020, 0.0058).mul(albedo);
+    let acc = vec3(0.015, 0.023, 0.046).mul(albedo);
     for (const L of lampU) {
       const d = L.xyz.sub(positionWorld);
       const dist2 = dot(d, d);
@@ -81,13 +81,13 @@ export function createStreet({ seed = 23 } = {}) {
     return acc.add(extra);
   };
 
-  // ---- 1. Deep Velvet Midnight Sky (rich dark navy-black so bokeh glows dramatically!) ----
+  // ---- 1. Deep Velvet Midnight Winter Sky (luminous winter indigo-navy so clear glass never reads pitch-black!) ----
   {
     const y = uv().y;
     const x = uv().x;
-    const skyBase = mix(vec3(0.0035, 0.0040, 0.0095), vec3(0.0003, 0.0008, 0.0032), smoothstep(0.06, 0.50, y));
-    const townGlow = vec3(0.0095, 0.0042, 0.0014)
-      .mul(exp(max(y.sub(0.14), 0.0).mul(-14.0)))
+    const skyBase = mix(vec3(0.028, 0.038, 0.072), vec3(0.011, 0.019, 0.045), smoothstep(0.06, 0.56, y));
+    const townGlow = vec3(0.042, 0.022, 0.009)
+      .mul(exp(max(y.sub(0.14), 0.0).mul(-9.0)))
       .mul(float(0.65).add(sin(x.mul(6.5).add(0.8)).mul(0.35)));
     const sky = new THREE.Mesh(
       new THREE.PlaneGeometry(340, 150),
@@ -132,7 +132,7 @@ export function createStreet({ seed = 23 } = {}) {
     const rgb = col.mul(level).mul(float(0.38).add(hot)).mul(float(1).sub(side.mul(0.68))).mul(float(1).sub(cross.mul(0.72)));
     return makeStreetMat(rgb);
   };
-  const darkWin = makeStreetMat(vec3(0.0012, 0.0020, 0.0055));
+  const darkWin = makeStreetMat(vec3(0.010, 0.016, 0.032));
 
   let x = -34;
   while (x < 16) {
@@ -140,10 +140,10 @@ export function createStreet({ seed = 23 } = {}) {
     const h = 4.2 + r() * 2.8;
     const z = facadeZ - r() * 3.8;
     const wallCol = [
-      [0.045, 0.032, 0.028],
-      [0.035, 0.038, 0.052],
-      [0.052, 0.038, 0.030],
-      [0.030, 0.032, 0.046],
+      [0.14, 0.11, 0.11],
+      [0.11, 0.12, 0.16],
+      [0.15, 0.12, 0.10],
+      [0.10, 0.11, 0.15],
     ][Math.floor(r() * 4)];
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(w, h, 3.2),
@@ -237,7 +237,7 @@ export function createStreet({ seed = 23 } = {}) {
 
   // ---- 5. Organic Decorated Christmas Trees (calm, jewel-like ornaments with dark pine gaps!) ----
   const addChristmasTree = (tx, tz, th, baseRad, bulbCount, multiColor) => {
-    const tm = makeStreetMat(lit(vec3(0.005, 0.015, 0.009), vec3(0, 0.25, 1).normalize()));
+    const tm = makeStreetMat(lit(vec3(0.038, 0.078, 0.055), vec3(0, 0.25, 1).normalize()));
     const cone = new THREE.Mesh(new THREE.ConeGeometry(baseRad, th, 14), tm);
     cone.position.set(tx, GROUND_Y + th / 2 + 0.28, tz);
     base.add(cone);
@@ -360,15 +360,19 @@ export function createStreet({ seed = 23 } = {}) {
     },
     update(t) {
       uT.value = t;
-      const period = 30;
-      const ph = ((t + 9.0) % period) / period;
+      const period = loopT > 0 ? loopT : 30;
+      const ph = ((((t + (loopT > 0 ? loopT * 0.25 : 9.0)) % period) + period) % period) / period;
+      const bobFreq = loopT > 0
+        ? (Math.max(1, Math.round((4.8 * loopT) / (Math.PI * 2))) * Math.PI * 2) / loopT
+        : 4.8;
       walker.position.x = -12.5 + ph * 19.0;
-      walker.position.y = GROUND_Y + Math.abs(Math.sin(t * 4.8)) * 0.04;
+      walker.position.y = GROUND_Y + Math.abs(Math.sin(t * bobFreq)) * 0.04;
       walker.visible = ph < 0.84;
 
       if (dynamicMesh && dynamicMesh.userData.posAttr) {
         const arr = dynamicMesh.userData.posAttr.array;
-        const carPh1 = ((t * 0.032 + 0.32) % 1.0);
+        const carRate = loopT > 0 ? 1 / loopT : 0.032;
+        const carPh1 = (((t * carRate + 0.32) % 1.0) + 1.0) % 1.0;
         const cx1 = -16.5 + carPh1 * 22.0;
         const cz1 = -18.8 - carPh1 * 2.2;
         arr[0] = cx1;        arr[1] = GROUND_Y + 0.70; arr[2] = cz1;

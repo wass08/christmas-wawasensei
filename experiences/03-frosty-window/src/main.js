@@ -13,6 +13,8 @@ import { createGlassMaterial } from './glass.js';
 import { createFrame } from './frame.js';
 import { createCup } from './cup.js';
 import { createDrops } from './drops.js';
+import { createSfx } from './sfx.js';
+import { loopInput, LOOP_DEFAULTS, DEFAULT_SAFE_BOX } from './loop.js';
 
 const q = new URLSearchParams(location.search);
 const app = document.getElementById('app');
@@ -22,6 +24,14 @@ const isMobile = mobileParam === '1'
   : mobileParam === '0'
     ? false
     : (matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600);
+const SFX_DISABLED = q.get('sfx') === '0';
+const LOOP_ENABLED = q.has('loop');
+const LOOP_RAW = parseFloat(q.get('loop'));
+const LOOP_T = LOOP_ENABLED
+  ? (Number.isFinite(LOOP_RAW) && LOOP_RAW > 0 ? LOOP_RAW : LOOP_DEFAULTS.T)
+  : 0;
+const LOOP_TEXT = q.get('text') || LOOP_DEFAULTS.text;
+const LOOP_LAYOUT = q.get('layout') === 'one' ? 'one' : LOOP_DEFAULTS.layout;
 
 // ---------------------------------------------------------------------------
 // Renderer
@@ -85,14 +95,20 @@ camera.lookAt(rig.target);
 // ---------------------------------------------------------------------------
 const FULL = q.get('frost') !== 'edge';   // default: fully frosted pane; ?frost=edge = frosted frame only
 const { GW, GH, params: frostParams } = frostSetup({ isMobile, layout, regionW, regionH, full: FULL });
-const frost = createFrost(renderer, { W: GW, H: GH, seed: +(q.get('seed') ?? 13), params: frostParams });
+const frost = createFrost(renderer, {
+  W: GW,
+  H: GH,
+  seed: +(q.get('seed') ?? 13),
+  params: frostParams,
+  enableSnapshot: LOOP_T > 0,
+});
 frost.init();
 
 // ---------------------------------------------------------------------------
 // Street: half-res HDR + depth -> tent pre-filter -> cat's-eye bokeh gather
 //         -> native full-res HDR composite with physically-based bokeh sprites
 // ---------------------------------------------------------------------------
-const street = createStreet({ layout });
+const street = createStreet({ layout, loopT: LOOP_T });
 const rtOpts = { type: THREE.HalfFloatType, depthBuffer: true };
 const W0 = () => Math.max(2, Math.round(innerWidth * renderer.getPixelRatio()));
 const H0 = () => Math.max(2, Math.round(innerHeight * renderer.getPixelRatio()));
@@ -136,6 +152,10 @@ wideDiffQuad.material.colorNode = discBlur(
   isMobile ? 16 : 24,
 );
 
+const uRoom = uniform(1.0);
+const uTime = uniform(0);
+const uCam = uniform(new THREE.Vector2());
+
 const comp = new THREE.Scene();
 {
   const bg = new THREE.Mesh(
@@ -155,20 +175,21 @@ const comp = new THREE.Scene();
     focusDist: uFocusDist,
     tanHalfFov: uTanHalfFov,
     resY: uStreetResY,
+    time: uTime,
   };
   // ?lights=0..1 optionally thins the curated point lights (deterministic per light)
   const keep = +(q.get('lights') ?? 1.0);
   const thinned = keep >= 0.999
     ? street.lights
     : street.lights.filter((l, i) => ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 < keep || l.keep);
-  comp.add(createBokeh(thinned, bu, { baseTex: baseRT.texture, isMobile }));
-  const dynBokeh = createBokeh(street.dynamicLights, bu, { baseTex: baseRT.texture, isMobile });
+  comp.add(createBokeh(thinned, bu, { baseTex: baseRT.texture, isMobile, loopT: LOOP_T }));
+  const dynBokeh = createBokeh(street.dynamicLights, bu, { baseTex: baseRT.texture, isMobile, loopT: LOOP_T });
   street.setDynamicMesh(dynBokeh);
   comp.add(dynBokeh);
   comp.add(createBokeh(
     snowLights(isMobile ? 25 : 55),
     { ...bu, gain: uniform(0.62) },
-    { snow: true, baseTex: baseRT.texture, isMobile },
+    { snow: true, baseTex: baseRT.texture, isMobile, loopT: LOOP_T },
   ));
 }
 
@@ -232,9 +253,6 @@ scene.background = new THREE.Color(0x06070c);
   pmrem.dispose();
 }
 
-const uRoom = uniform(1.0);
-const uTime = uniform(0);
-const uCam = uniform(new THREE.Vector2());
 const glassMat = createGlassMaterial({
   frost,
   streetTex: streetRT.texture,
@@ -242,6 +260,7 @@ const glassMat = createGlassMaterial({
   wideDiffTex: wideDiffRT.texture,
   layout,
   isMobile,
+  loopT: LOOP_T,
   u: {
     room: uRoom,
     time: uTime,
@@ -255,6 +274,7 @@ const pane = new THREE.Mesh(new THREE.PlaneGeometry(regionW, regionH), glassMat)
 pane.position.set((layout.rx0 + layout.rx1) / 2, (layout.ry0 + layout.ry1) / 2, 0);
 scene.add(pane);
 
+const DROP_SEED = +(q.get('seed') ?? 13) + 28;
 const drops = createDrops({
   layout,
   regionW,
@@ -263,13 +283,13 @@ const drops = createDrops({
   baseTex: baseRT.texture,
   u: { room: uRoom, aspect: uAspect },
   isMobile,
-  seed: +(q.get('seed') ?? 13) + 28,
+  seed: DROP_SEED,
 });
 scene.add(drops.mesh);
 
 const frame = await createFrame({ layout });
 scene.add(frame);
-const cup = await createCup({ layout, scene, camera, renderer, isMobile, frame });
+const cup = await createCup({ layout, scene, camera, renderer, isMobile, frame, loopT: LOOP_T });
 scene.add(cup.group);
 
 // Physically motivated moody warm-room vs cold-night lighting
@@ -319,8 +339,10 @@ const glow = bloom(gradedBase, 0.16, 0.36, 1.48);
   const vig = smoothstep(1.22, 0.28, length(p)).mul(0.42).add(0.58);
   const out = renderOutput(vec4(gradedBase.rgb.add(glow.rgb).mul(vig), 1.0)).rgb;
   // Triangular-PDF dither + subtle organic photographic sensor grain (zero 8-bit dark banding!)
+  // In loop mode, frame counter wraps cleanly at 24 * LOOP_T frames so t=0 and t=T match!
   const px = floor(screenCoordinate.xy);
-  const seedA = px.x.add(px.y.mul(4099.0)).add(floor(uTime.mul(24.0)).mod(97.0).mul(7919.0));
+  const grainCycle = LOOP_T > 0 ? float(Math.max(1, Math.round(24.0 * LOOP_T))) : float(97.0);
+  const seedA = px.x.add(px.y.mul(4099.0)).add(floor(uTime.mul(24.0)).mod(grainCycle).mul(7919.0));
   const n1 = hash(seedA);
   const n2 = hash(seedA.add(1301.0));
   const triNoise = n1.add(n2).sub(1.0); // [-1, 1] triangular PDF
@@ -329,6 +351,90 @@ const glow = bloom(gradedBase, 0.16, 0.36, 1.48);
   const dither = triNoise.mul(1.0 / 255.0);
   pipeline.outputNode = vec4(out.add(grain).add(dither), 1.0);
 }
+
+// ---------------------------------------------------------------------------
+// Procedural soundscape (Web Audio, capture-phase unlock, M mute, ?sfx=0)
+// ---------------------------------------------------------------------------
+const soundBtn = document.querySelector('[data-testid="sound-toggle"]');
+let audioCtx = null;
+let sfx = null;
+let sfxMuted = SFX_DISABLED;
+let lastSfxBreath = 0;
+let lastSfxBreathPan = 0;
+let lastSfxFingerSpeed = 0;
+let lastSfxFingerPressure = 0;
+let lastSfxFingerPan = 0;
+let lastSfxFrostRate = 0;
+
+function syncSoundUI() {
+  if (!soundBtn) return;
+  const active = !SFX_DISABLED && !sfxMuted;
+  soundBtn.setAttribute('aria-pressed', String(active));
+}
+function ensureAudio() {
+  if (SFX_DISABLED) return null;
+  if (!audioCtx) {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return null;
+    audioCtx = new AudioCtor();
+    sfx = createSfx(audioCtx, { seed: 2026, ambience: true, loopMode: LOOP_T > 0 });
+    sfx.setMuted(sfxMuted);
+  }
+  return sfx;
+}
+function syncVoicesImmediate() {
+  if (!sfx || !audioCtx || audioCtx.state !== 'running') return;
+  sfx.setBreath(lastSfxBreath, { pan: lastSfxBreathPan });
+  sfx.setFinger(lastSfxFingerSpeed, lastSfxFingerPressure, { pan: lastSfxFingerPan });
+  sfx.setFrostGrowth(lastSfxFrostRate);
+}
+function unlockAudio() {
+  if (SFX_DISABLED) return;
+  ensureAudio();
+  if (!audioCtx) return;
+  const onRunning = () => {
+    window.removeEventListener('pointerdown', unlockAudio, { capture: true });
+    window.removeEventListener('keydown', unlockAudio, { capture: true });
+    syncVoicesImmediate();
+  };
+  if (audioCtx.state === 'running') {
+    onRunning();
+  } else {
+    audioCtx.resume().then(onRunning).catch(() => {});
+  }
+}
+function toggleMute() {
+  if (SFX_DISABLED) return;
+  sfxMuted = !sfxMuted;
+  if (!sfxMuted) {
+    ensureAudio();
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().then(syncVoicesImmediate).catch(() => {});
+    }
+  }
+  if (sfx) sfx.setMuted(sfxMuted);
+  syncSoundUI();
+}
+
+syncSoundUI();
+if (!SFX_DISABLED) {
+  ensureAudio();
+  if (audioCtx && audioCtx.state === 'suspended') {
+    audioCtx.resume().then(syncVoicesImmediate).catch(() => {});
+  }
+  window.addEventListener('pointerdown', unlockAudio, { capture: true });
+  window.addEventListener('keydown', unlockAudio, { capture: true });
+}
+soundBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleMute();
+});
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'm' || e.key === 'M') {
+    toggleMute();
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Input: hold = breathe, drag = draw (raycast onto pane plane z = 0 under oblique perspective)
@@ -345,6 +451,38 @@ function paneUV(cx, cy) {
   return new THREE.Vector2((hit.x - layout.rx0) / regionW, (hit.y - layout.ry0) / regionH);
 }
 
+/** Compute the visible main-pane UV safe box (works cleanly for both 16:9 and 9:16 portrait!). */
+function computeLoopSafeBox() {
+  camera.position.copy(rig.pos);
+  camera.lookAt(rig.target);
+  camera.updateMatrixWorld(true);
+  const barU0 = (layout.xB - layout.barHalf - layout.rx0) / regionW;
+  const aspect = innerWidth / innerHeight;
+  if (aspect >= 1.15) {
+    return { ...DEFAULT_SAFE_BOX, paneAspect: regionW / regionH };
+  }
+  // Portrait / narrow viewports: raycast screen safe margins onto the glass plane
+  const tl = paneUV(innerWidth * 0.10, innerHeight * 0.22);
+  const tr = paneUV(innerWidth * 0.90, innerHeight * 0.22);
+  const bl = paneUV(innerWidth * 0.10, innerHeight * 0.68);
+  const br = paneUV(innerWidth * 0.90, innerHeight * 0.68);
+  const pts = [tl, tr, bl, br].filter(Boolean);
+  if (pts.length < 4) return { ...DEFAULT_SAFE_BOX, paneAspect: regionW / regionH };
+  const u0 = THREE.MathUtils.clamp(Math.max(pts[0].x, pts[2].x), 0.055, barU0 - 0.18);
+  const u1 = THREE.MathUtils.clamp(Math.min(pts[1].x, pts[3].x), u0 + 0.16, barU0 - 0.045);
+  const v0 = THREE.MathUtils.clamp(Math.max(pts[2].y, pts[3].y), 0.28, 0.56);
+  const v1 = THREE.MathUtils.clamp(Math.min(pts[0].y, pts[1].y), v0 + 0.22, 0.84);
+  return { u0, u1, v0, v1, paneAspect: regionW / regionH };
+}
+
+let loopSafeBox = computeLoopSafeBox();
+
+function getLoopWipeR() {
+  if (LOOP_TEXT === 'heart' || LOOP_TEXT === 'tree') return 0.0175;
+  if (LOOP_LAYOUT === 'one') return 0.0085;
+  return innerWidth < innerHeight ? 0.0098 : 0.0112;
+}
+
 const input = {
   down: false, mode: 'none', t0: 0, x0: 0, y0: 0,
   last: null, cur: null, breath: 0,
@@ -353,38 +491,40 @@ const input = {
 };
 const canvas = renderer.domElement;
 
-canvas.addEventListener('pointerdown', (e) => {
-  canvas.setPointerCapture(e.pointerId);
-  document.body.classList.add('touched');
-  input.down = true;
-  input.mode = 'press';
-  input.t0 = performance.now();
-  input.x0 = e.clientX;
-  input.y0 = e.clientY;
-  input.cur = input.last = paneUV(e.clientX, e.clientY);
-});
+if (!LOOP_T) {
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    document.body.classList.add('touched');
+    input.down = true;
+    input.mode = 'press';
+    input.t0 = performance.now();
+    input.x0 = e.clientX;
+    input.y0 = e.clientY;
+    input.cur = input.last = paneUV(e.clientX, e.clientY);
+  });
 
-addEventListener('pointermove', (e) => {
-  input.pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-  if (!input.down) return;
-  input.cur = paneUV(e.clientX, e.clientY);
-  if (input.mode === 'press' && Math.hypot(e.clientX - input.x0, e.clientY - input.y0) > 7) {
-    input.mode = 'draw';
+  addEventListener('pointermove', (e) => {
+    input.pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    if (!input.down) return;
+    input.cur = paneUV(e.clientX, e.clientY);
+    if (input.mode === 'press' && Math.hypot(e.clientX - input.x0, e.clientY - input.y0) > 7) {
+      input.mode = 'draw';
+    }
+  });
+
+  const up = () => { input.down = false; input.mode = 'none'; input.last = null; };
+  addEventListener('pointerup', up);
+  addEventListener('pointercancel', up);
+
+  if (isMobile && typeof DeviceOrientationEvent !== 'undefined') {
+    addEventListener('deviceorientation', (e) => {
+      if (e.gamma == null || e.beta == null) return;
+      input.gyro.set(
+        THREE.MathUtils.clamp(e.gamma / 30, -1, 1),
+        THREE.MathUtils.clamp((e.beta - 45) / 30, -1, 1),
+      );
+    }, { passive: true });
   }
-});
-
-const up = () => { input.down = false; input.mode = 'none'; input.last = null; };
-addEventListener('pointerup', up);
-addEventListener('pointercancel', up);
-
-if (isMobile && typeof DeviceOrientationEvent !== 'undefined') {
-  addEventListener('deviceorientation', (e) => {
-    if (e.gamma == null || e.beta == null) return;
-    input.gyro.set(
-      THREE.MathUtils.clamp(e.gamma / 30, -1, 1),
-      THREE.MathUtils.clamp((e.beta - 45) / 30, -1, 1),
-    );
-  }, { passive: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -402,6 +542,12 @@ addEventListener('resize', () => {
   uAspect.value = aspect;
   uCoc.value = cocForAspect(aspect);
   resizeTargets();
+  loopSafeBox = computeLoopSafeBox();
+  if (LOOP_T > 0) {
+    const r = getLoopWipeR();
+    frost.u.wipeR.value = r;
+    drops.setWipeRadius(r * regionH);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -420,94 +566,35 @@ frost.u.tau.value = 1.32e-4;
 frost.u.teqDry.value = +(q.get('teqLive') ?? 0.85);
 frost.u.thickRate.value = +(q.get('thick') ?? 0.010);
 frost.u.dryGate.value = +(q.get('gate') ?? 0.0); // live: frost regrows only where wet or fogged
+if (LOOP_T > 0) {
+  const r = getLoopWipeR();
+  frost.u.wipeR.value = r;
+  frost.u.breathR.value = 0.145;
+  drops.setWipeRadius(r * regionH);
+  frost.snapshot0();
+} else {
+  drops.setWipeRadius(frost.u.wipeR.value * regionH);
+}
 frost.output();
 app.dataset.preMs = String(Math.round(performance.now() - tPre0));
 
 // ---------------------------------------------------------------------------
-// Frame loop
+// Shared street render helper
 // ---------------------------------------------------------------------------
 const ITERS_PER_S = +(q.get('ips') ?? (isMobile ? 380 : 660));
-let lastNow = performance.now();
-let t = 0, iterAcc = 0;
 const camOff = new THREE.Vector2();
 const curTarget = new THREE.Vector3();
 const lastStreetCam = new THREE.Vector3(1e9, 1e9, 1e9);
 let lastStreetT = -1e9;
 const streetInterval = isMobile ? 1 / 20 : 1 / 36;
 
-function frameStep() {
-  const now = performance.now();
-  const dt = Math.min((now - lastNow) / 1000, 1 / 20);
-  lastNow = now;
-  t += dt;
-  uTime.value = t;
-
-  // Input -> frost uniforms
-  const fu = frost.u;
-  const held = input.down && input.mode === 'press' && now - input.t0 > 160;
-  input.breath += ((held ? 1 : 0) - input.breath) * (1 - Math.exp(-dt * (held ? 5 : 3)));
-  if (held && input.cur) fu.breathPos.value.lerp(input.cur, 1 - Math.exp(-dt * 8));
-  fu.breathAmt.value = input.breath * 1.65;
-  if (input.mode === 'draw' && input.cur && input.last) {
-    fu.wipeA.value.copy(input.last);
-    fu.wipeB.value.copy(input.cur);
-    fu.wipeOn.value = 1;
-    input.last = input.cur;
-  } else {
-    fu.wipeOn.value = 0;
-  }
-
-  // Deterministic water droplets: nucleate/grow along stroke edges & breath zones, run down & carve trails
-  const dropRes = drops.update({
-    dt,
-    breathActive: held,
-    breathPos: fu.breathPos.value,
-    breathAmt: fu.breathAmt.value,
-    wipeOn: fu.wipeOn.value > 0.5,
-    wipeA: fu.wipeA.value,
-    wipeB: fu.wipeB.value,
-  });
-  frost.setDropTrails(dropRes.trailSegs, dropRes.trailMetas, dropRes.trailCount);
-
-  frost.env(dt, t);
-  iterAcc += ITERS_PER_S * dt;
-  const n = Math.floor(iterAcc);
-  iterAcc -= n;
-  frost.step(n);
-  frost.output();
-
-  // Believable 3D parallax (pointer + gyro) + subtle handheld breathing around oblique viewpoint
-  const pxIn = isMobile ? input.gyro.x : input.pointer.x;
-  const pyIn = isMobile ? input.gyro.y : input.pointer.y;
-  const parallaxGoal = new THREE.Vector2(pxIn * 0.048, pyIn * 0.026);
-  camOff.lerp(parallaxGoal, 1 - Math.exp(-dt * 2.6));
-
-  const breathX = Math.sin(t * 0.37) * 0.0022;
-  const breathY = Math.sin(t * 0.29 + 1.0) * 0.0016;
-  camera.position.set(
-    rig.pos.x + camOff.x + breathX,
-    rig.pos.y + camOff.y + breathY,
-    rig.pos.z - camOff.x * 0.14,
-  );
-  // Look toward the glass pane anchor so foreground sill shifts forward & distant street shifts dramatically!
-  curTarget.set(
-    rig.target.x + camOff.x * 0.12,
-    rig.target.y + camOff.y * 0.12,
-    rig.target.z,
-  );
-  camera.lookAt(curTarget);
-  uCam.value.copy(camOff);
-
-  cup.update(t, dt);
-
-  // Street passes: re-render on camera parallax motion or at deterministic background cadence
-  // (avoids redundant 6-pass blurred street renders on idle 120Hz frames!).
+function renderStreet(simT, force = false) {
   const camMoved = camera.position.distanceToSquared(lastStreetCam) > 2.5e-7;
-  if (streetForceRender || camMoved || (t - lastStreetT) >= streetInterval) {
+  if (force || streetForceRender || camMoved || Math.abs(simT - lastStreetT) >= streetInterval) {
     streetForceRender = false;
     lastStreetCam.copy(camera.position);
-    lastStreetT = t;
-    street.update(t);
+    lastStreetT = simT;
+    street.update(simT);
     renderer.setRenderTarget(baseRT);
     renderer.render(street.base, camera);
     renderer.setRenderTarget(preBlurRT);
@@ -522,12 +609,350 @@ function frameStep() {
     wideDiffQuad.render(renderer);
     renderer.setRenderTarget(null);
   }
-
-  pipeline.render();
 }
 
-renderer.setAnimationLoop(frameStep);
-await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-document.body.classList.add('ready');
-app.dataset.ready = 'true';
-if (import.meta.env.DEV) window.__fw = { renderer, camera, frost, drops, cup, layout, input, street, THREE };
+const panePan = (uVal) => THREE.MathUtils.clamp((uVal - 0.34) * 1.15, -0.75, 0.75);
+
+function pushSfxFrame({ breath, breathX, fingerSpeed, fingerPressure, fingerX, frostRate, released, dt }) {
+  lastSfxBreath = breath;
+  lastSfxBreathPan = panePan(breathX);
+  lastSfxFingerSpeed = fingerSpeed;
+  lastSfxFingerPressure = fingerPressure;
+  lastSfxFingerPan = panePan(fingerX);
+  lastSfxFrostRate = frostRate;
+
+  if (!sfx || !audioCtx || audioCtx.state !== 'running') return;
+  sfx.setBreath(lastSfxBreath, { pan: lastSfxBreathPan });
+  sfx.setFinger(lastSfxFingerSpeed, lastSfxFingerPressure, { pan: lastSfxFingerPan });
+  sfx.setFrostGrowth(lastSfxFrostRate);
+  if (released && released.length > 0) {
+    for (let i = 0; i < released.length; i++) {
+      const r = released[i];
+      sfx.drip(r.size, { pan: panePan(r.x) });
+    }
+  }
+  sfx.step(dt);
+}
+
+// ---------------------------------------------------------------------------
+// Frame loop: either deterministic ?loop=T recording mode or live interactive
+// ---------------------------------------------------------------------------
+if (LOOP_T > 0) {
+  // No fade-in transition in loop mode so frame 0 opens instantaneously at full opacity
+  for (const el of document.querySelectorAll('.brand, .title')) el.style.transition = 'none';
+
+  const LOOP_STEP = 1 / 60;
+  const BLEND_DUR = Math.min(1.65, LOOP_T * 0.14);
+  const BLEND_END = LOOP_T - 0.10;
+  const BLEND_START = BLEND_END - BLEND_DUR;
+
+  let loopSimT = 0;
+  let loopIterAcc = 0;
+  let loopPaused = true;
+  let loopLastNow = null;
+  let loopAcc = 0;
+  let prevFingerDown = false;
+  let prevStrokeIdx = -1;
+  const prevFingerUV = new THREE.Vector2();
+  const curFingerUV = new THREE.Vector2();
+  let loopBellFired = false;
+  let loopSleighFired = false;
+  let loopBreathSmooth = 0;
+
+  function resetLoopPeriod() {
+    frost.restore0();
+    drops.reset(DROP_SEED);
+    loopSimT = 0;
+    loopIterAcc = 0;
+    prevFingerDown = false;
+    prevStrokeIdx = -1;
+    loopBellFired = false;
+    loopSleighFired = false;
+    loopBreathSmooth = 0;
+  }
+
+  function stepLoopTick(dt, audible) {
+    const nextT = Math.min(LOOP_T, loopSimT + dt);
+    const evalT = nextT >= LOOP_T - 1e-6 ? LOOP_T - 1e-5 : nextT;
+    const state = loopInput(evalT, {
+      T: LOOP_T,
+      text: LOOP_TEXT,
+      layout: LOOP_LAYOUT,
+      box: loopSafeBox,
+    });
+
+    const fu = frost.u;
+    const bTarget = state.breath.active ? state.breath.level : 0;
+    loopBreathSmooth += (bTarget - loopBreathSmooth) * (1 - Math.exp(-dt * 12));
+    fu.breathPos.value.set(state.breath.x, state.breath.y);
+    fu.breathAmt.value = loopBreathSmooth * 1.55;
+
+    let wipeOn = false;
+    if (state.finger.down) {
+      curFingerUV.set(state.finger.x, state.finger.y);
+      if (prevFingerDown && prevStrokeIdx === state.strokeIndex) {
+        fu.wipeA.value.copy(prevFingerUV);
+        fu.wipeB.value.copy(curFingerUV);
+      } else {
+        fu.wipeA.value.copy(curFingerUV);
+        fu.wipeB.value.copy(curFingerUV);
+      }
+      fu.wipeOn.value = 1;
+      wipeOn = true;
+      prevFingerUV.copy(curFingerUV);
+      prevFingerDown = true;
+      prevStrokeIdx = state.strokeIndex;
+    } else {
+      fu.wipeOn.value = 0;
+      prevFingerDown = false;
+      prevStrokeIdx = -1;
+    }
+
+    fu.loopRegrow.value = state.regrowRate;
+
+    const dropRes = drops.update({
+      dt,
+      breathActive: state.breath.active,
+      breathPos: fu.breathPos.value,
+      breathAmt: fu.breathAmt.value,
+      wipeOn,
+      wipeA: fu.wipeA.value,
+      wipeB: fu.wipeB.value,
+    });
+    frost.setDropTrails(dropRes.trailSegs, dropRes.trailMetas, dropRes.trailCount);
+
+    frost.env(dt, nextT);
+    loopIterAcc += ITERS_PER_S * dt;
+    const n = Math.floor(loopIterAcc);
+    loopIterAcc -= n;
+    frost.step(n);
+
+    // Final ~1.6 s seamless convergence toward frost0 (invisible where frost already regrew)
+    if (nextT >= BLEND_START) {
+      const uFrac = THREE.MathUtils.clamp((nextT - BLEND_START) / Math.max(BLEND_DUR, 1e-4), 0, 1);
+      const dropFade = THREE.MathUtils.smoothstep(uFrac, 0.0, 0.85);
+      drops.setGlobalFade(1.0 - dropFade);
+      if (nextT >= BLEND_END) {
+        frost.blendTo0(1.0);
+        drops.setGlobalFade(0);
+      } else {
+        const k = 1 - Math.exp(-dt * (1.2 + 7.5 * uFrac * uFrac));
+        frost.blendTo0(k);
+      }
+    } else {
+      drops.setGlobalFade(1.0);
+    }
+
+    if (audible) {
+      pushSfxFrame({
+        breath: bTarget,
+        breathX: state.breath.x,
+        fingerSpeed: state.finger.down ? state.finger.speed : 0,
+        fingerPressure: state.finger.down ? 0.9 : 0,
+        fingerX: state.finger.x,
+        frostRate: state.regrowRate,
+        released: dropRes.released,
+        dt,
+      });
+      if (sfx && audioCtx && audioCtx.state === 'running') {
+        if (!loopBellFired && nextT >= LOOP_T * 0.12) {
+          loopBellFired = true;
+          sfx.triggerDistantBell({ level: 0.30, seed: 7001 });
+        }
+        if (!loopSleighFired && nextT >= LOOP_T * 0.68) {
+          loopSleighFired = true;
+          sfx.triggerDistantSleigh({ level: 0.26, seed: 7002 });
+        }
+      }
+    }
+
+    loopSimT = nextT;
+  }
+
+  function applyLoopVisuals(tVis, forceStreet = false) {
+    uTime.value = tVis;
+    const wCam = (Math.PI * 2) / LOOP_T;
+    const breathX = Math.sin(tVis * wCam) * 0.0022;
+    const breathY = Math.sin(tVis * wCam + 1.0) * 0.0016;
+    camOff.set(0, 0);
+    camera.position.set(rig.pos.x + breathX, rig.pos.y + breathY, rig.pos.z);
+    curTarget.copy(rig.target);
+    camera.lookAt(curTarget);
+    camera.updateMatrixWorld();
+    uCam.value.set(0, 0);
+
+    cup.update(tVis, LOOP_STEP);
+    frost.output();
+    renderStreet(tVis, forceStreet);
+  }
+
+  async function seekLoop(targetT) {
+    const raw = Number.isFinite(targetT) ? targetT : 0;
+    // Allow exact t = LOOP_T to simulate the full period honestly without modulo-cheating to 0!
+    const tGoal = Math.abs(raw - LOOP_T) < 1e-6
+      ? LOOP_T
+      : ((raw % LOOP_T) + LOOP_T) % LOOP_T;
+
+    if (tGoal <= 1e-6) {
+      resetLoopPeriod();
+    } else {
+      if (tGoal < loopSimT - 1e-6) resetLoopPeriod();
+      while (loopSimT + LOOP_STEP <= tGoal + 1e-6) {
+        stepLoopTick(LOOP_STEP, false);
+      }
+      const rem = tGoal - loopSimT;
+      if (rem > 1e-5) {
+        stepLoopTick(rem, false);
+      }
+    }
+    applyLoopVisuals(tGoal, true);
+    pipeline.render();
+    await renderer.backend.device?.queue.onSubmittedWorkDone();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  }
+
+  window.__loop = {
+    T: LOOP_T,
+    get t() { return loopSimT; },
+    seek: seekLoop,
+    pause() { loopPaused = true; },
+    resume() { loopPaused = false; loopLastNow = null; loopAcc = 0; },
+  };
+
+  resetLoopPeriod();
+  applyLoopVisuals(0, true);
+  pipeline.render();
+
+  renderer.setAnimationLoop((now) => {
+    if (!loopPaused) {
+      if (loopLastNow !== null) {
+        loopAcc += Math.min((now - loopLastNow) / 1000, 0.12);
+      }
+      loopLastNow = now;
+      let steps = 0;
+      while (loopAcc >= LOOP_STEP && steps < 4) {
+        if (loopSimT >= LOOP_T - 1e-5) {
+          resetLoopPeriod();
+        }
+        stepLoopTick(LOOP_STEP, true);
+        loopAcc -= LOOP_STEP;
+        steps++;
+      }
+      if (steps === 4) loopAcc = 0;
+    }
+    applyLoopVisuals(loopSimT, false);
+    pipeline.render();
+  });
+
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))));
+  resetLoopPeriod();
+  applyLoopVisuals(0, true);
+  pipeline.render();
+  document.body.classList.add('ready');
+  app.dataset.ready = 'true';
+  window.__loop.resume();
+} else {
+  let lastNow = performance.now();
+  let t = 0, iterAcc = 0;
+  let smoothFingerSpeed = 0;
+  let smoothRegrowRate = 0;
+
+  function frameStep() {
+    const now = performance.now();
+    const dt = Math.min((now - lastNow) / 1000, 1 / 20);
+    lastNow = now;
+    t += dt;
+    uTime.value = t;
+
+    // Input -> frost uniforms
+    const fu = frost.u;
+    const held = input.down && input.mode === 'press' && now - input.t0 > 160;
+    input.breath += ((held ? 1 : 0) - input.breath) * (1 - Math.exp(-dt * (held ? 5 : 3)));
+    if (held && input.cur) fu.breathPos.value.lerp(input.cur, 1 - Math.exp(-dt * 8));
+    fu.breathAmt.value = input.breath * 1.65;
+
+    let rawSpeed = 0;
+    let fingerX = 0.34;
+    if (input.mode === 'draw' && input.cur && input.last) {
+      fu.wipeA.value.copy(input.last);
+      fu.wipeB.value.copy(input.cur);
+      fu.wipeOn.value = 1;
+      const du = (input.cur.x - input.last.x) * (regionW / regionH);
+      const dv = input.cur.y - input.last.y;
+      rawSpeed = Math.hypot(du, dv) / Math.max(dt, 1 / 240);
+      fingerX = input.cur.x;
+      input.last = input.cur;
+    } else {
+      fu.wipeOn.value = 0;
+    }
+    smoothFingerSpeed += (rawSpeed - smoothFingerSpeed) * (1 - Math.exp(-dt * 18));
+
+    // Deterministic water droplets: nucleate/grow along stroke edges & breath zones, run down & carve trails
+    const dropRes = drops.update({
+      dt,
+      breathActive: held,
+      breathPos: fu.breathPos.value,
+      breathAmt: fu.breathAmt.value,
+      wipeOn: fu.wipeOn.value > 0.5,
+      wipeA: fu.wipeA.value,
+      wipeB: fu.wipeB.value,
+    });
+    frost.setDropTrails(dropRes.trailSegs, dropRes.trailMetas, dropRes.trailCount);
+
+    frost.env(dt, t);
+    iterAcc += ITERS_PER_S * dt;
+    const n = Math.floor(iterAcc);
+    iterAcc -= n;
+    frost.step(n);
+    frost.output();
+
+    // Actual frost regrowth activity: rises gently once cooling begins after breath/drawing
+    const coolingRegrow = (!held && input.mode !== 'draw') ? frost.getActivity() * 0.55 : 0;
+    smoothRegrowRate += (coolingRegrow - smoothRegrowRate) * (1 - Math.exp(-dt * 2.5));
+
+    pushSfxFrame({
+      breath: input.breath,
+      breathX: fu.breathPos.value.x,
+      fingerSpeed: input.mode === 'draw' ? smoothFingerSpeed : 0,
+      fingerPressure: input.mode === 'draw' ? 0.9 : 0,
+      fingerX,
+      frostRate: smoothRegrowRate,
+      released: dropRes.released,
+      dt,
+    });
+
+    // Believable 3D parallax (pointer + gyro) + subtle handheld breathing around oblique viewpoint
+    const pxIn = isMobile ? input.gyro.x : input.pointer.x;
+    const pyIn = isMobile ? input.gyro.y : input.pointer.y;
+    const parallaxGoal = new THREE.Vector2(pxIn * 0.048, pyIn * 0.026);
+    camOff.lerp(parallaxGoal, 1 - Math.exp(-dt * 2.6));
+
+    const breathX = Math.sin(t * 0.37) * 0.0022;
+    const breathY = Math.sin(t * 0.29 + 1.0) * 0.0016;
+    camera.position.set(
+      rig.pos.x + camOff.x + breathX,
+      rig.pos.y + camOff.y + breathY,
+      rig.pos.z - camOff.x * 0.14,
+    );
+    curTarget.set(
+      rig.target.x + camOff.x * 0.12,
+      rig.target.y + camOff.y * 0.12,
+      rig.target.z,
+    );
+    camera.lookAt(curTarget);
+    uCam.value.copy(camOff);
+
+    cup.update(t, dt);
+    renderStreet(t, false);
+    pipeline.render();
+  }
+
+  renderer.setAnimationLoop(frameStep);
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  document.body.classList.add('ready');
+  app.dataset.ready = 'true';
+}
+
+if (import.meta.env.DEV) {
+  window.__fw = { renderer, camera, frost, drops, cup, layout, input, street, get sfx() { return sfx; }, THREE };
+}

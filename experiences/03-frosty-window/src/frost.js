@@ -18,8 +18,18 @@ export const FROST_DEFAULTS = {
 
 const h21 = (p) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
 const h22 = (p) => fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))).mul(43758.5453123));
+const vnoise = (p) => {
+  const i = floor(p);
+  const f = fract(p);
+  const u = f.mul(f).mul(float(3.0).sub(f.mul(2.0)));
+  const a = h21(i);
+  const b = h21(i.add(vec2(1.0, 0.0)));
+  const c = h21(i.add(vec2(0.0, 1.0)));
+  const d = h21(i.add(vec2(1.0, 1.0)));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+};
 
-export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
+export function createFrost(renderer, { W, H, seed = 1, params = {}, enableSnapshot = false }) {
   const P = { ...FROST_DEFAULTS, ...params };
   const N = W * H;
   const bufA = instancedArray(N, 'vec4');
@@ -28,6 +38,11 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
   const orient = instancedArray(N, 'float');
   const meta = instancedArray(N, 'vec4'); // thickness, growth direction (x, y), crystal lattice angle
   const veilArr = instancedArray(N, 'vec2'); // x = live hoarfrost veil (0..1), y = natural thickness map
+
+  // Optional frost0 snapshot buffers for seamless ?loop=T playback (allocated only in loop mode)
+  const snapBufA = enableSnapshot ? instancedArray(N, 'vec4') : null;
+  const snapMeta = enableSnapshot ? instancedArray(N, 'vec4') : null;
+  const snapVeil = enableSnapshot ? instancedArray(N, 'vec2') : null;
 
   // Dynamic water-drop trail carving buffers (filled only when drops are actively running!)
   const MAX_DROP_TRAILS = 32;
@@ -57,12 +72,14 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     teqGrad: uniform(params.teqGrad ?? 0.30),
     seed: uniform(seed), stepSalt: uniform(0),
     frameDt: uniform(1 / 60), time: uniform(0),
-    breathPos: uniform(new THREE.Vector2(-9, -9)), breathAmt: uniform(0), breathR: uniform(0.115),
-    wipeA: uniform(new THREE.Vector2(-9, -9)), wipeB: uniform(new THREE.Vector2(-9, -9)), wipeR: uniform(0.024), wipeOn: uniform(0),
-    thickRate: uniform(0.065), dryGate: uniform(1), nucleate: uniform(1), fogDecay: uniform(0.11), aspect: uniform(W / H),
+    breathPos: uniform(new THREE.Vector2(-9, -9)), breathAmt: uniform(0), breathR: uniform(0.125),
+    wipeA: uniform(new THREE.Vector2(-9, -9)), wipeB: uniform(new THREE.Vector2(-9, -9)), wipeR: uniform(0.0175), wipeOn: uniform(0),
+    thickRate: uniform(0.065), dryGate: uniform(1), nucleate: uniform(1), fogDecay: uniform(0.028), aspect: uniform(W / H),
     edgeSeeds: uniform(params.edgeSeeds ?? 1), interiorSeeds: uniform(params.interiorSeeds ?? 0.04), centerSeed: uniform(params.centerSeed ?? 0), fullMode: uniform(params.fullMode ?? 0),
     barU0: uniform(params.barU0 ?? 2), barU1: uniform(params.barU1 ?? 2),
     dropTrailCount: uniform(0, 'int'),
+    loopRegrow: uniform(0),
+    snapBlend: uniform(0),
   };
 
   const Wi = int(W), Hi = int(H);
@@ -303,48 +320,54 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const asp = vec2(u.aspect, 1);
 
     const dB = uv.sub(u.breathPos).mul(asp);
-    const ang = atan(dB.y, dB.x);
-    const wob = sin(ang.mul(3).add(u.time.mul(0.75))).mul(0.14)
-      .add(sin(ang.mul(6).sub(u.time.mul(1.1))).mul(0.07))
-      .add(cos(ang.mul(11).add(u.time.mul(0.4))).mul(0.035))
-      .add(1.0);
-    const rb = length(dB).div(u.breathR.mul(wob));
-    const breath = exp(rb.mul(rb).mul(-2.1)).mul(u.breathAmt).mul(u.frameDt);
-    const melt = clamp(breath.mul(1.08), 0, 1).mul(phi);
-    const veilMelt = clamp(breath.mul(1.35), 0, 1).mul(veil);
+    // Organic isotropic 2D FBM breath cloud silhouette (natural wispy warm exhale, never geometric!)
+    const bn1 = vnoise(uv.mul(vec2(12.0, 8.5)).add(vec2(u.seed, u.time.mul(0.08))));
+    const bn2 = vnoise(uv.mul(vec2(26.0, 19.0)).sub(vec2(u.time.mul(0.11), u.seed.mul(0.7))));
+    const bOval = vec2(dB.x.mul(0.92), dB.y.mul(1.08));
+    const wob = float(0.76).add(bn1.mul(0.32)).add(bn2.mul(0.16));
+    const rb = length(bOval).div(u.breathR.mul(wob));
+    const breath = exp(rb.mul(rb).mul(-1.55)).mul(u.breathAmt).mul(u.frameDt);
+    // Warm breath softens crystalline dendrites & frost veil into a lush, milky-wet fogged patch
+    // (NOT cleared bare glass!): phi melts softly, veil softens partway, and dense milky condensation rises.
+    const melt = clamp(breath.mul(0.82), 0, 1).mul(phi);
+    const veilTarget = vBase.mul(0.24);
+    const veilMelt = clamp(breath.mul(0.95), 0, 1).mul(max(veil.sub(veilTarget), 0.0));
     phi.assign(phi.sub(melt));
     veil.assign(veil.sub(veilMelt));
     fog.assign(clamp(
-      fog.add(breath.mul(float(1).sub(fog)).mul(float(1).sub(phi.mul(0.50))).mul(2.8))
-        .add(veilMelt.mul(0.40)),
+      fog.add(breath.mul(float(1).sub(fog)).mul(float(1).sub(phi.mul(0.35))).mul(3.4))
+        .add(veilMelt.mul(0.85))
+        .add(melt.mul(0.45)),
       0, 1,
     ));
-    water.assign(clamp(water.add(melt.mul(0.45)).add(veilMelt.mul(0.26)), 0, 1));
-    T.assign(T.add(breath.mul(0.85)));
+    water.assign(clamp(water.add(melt.mul(0.14)).add(veilMelt.mul(0.09)), 0, 1));
+    T.assign(T.add(breath.mul(0.75)));
 
     If(u.wipeOn.greaterThan(0.5), () => {
       const pa = uv.sub(u.wipeA).mul(asp), ba = u.wipeB.sub(u.wipeA).mul(asp);
       const tRaw = dot(pa, ba).div(max(dot(ba, ba), 1e-8));
       const hseg = clamp(tRaw, 0, 1);
       const rel = pa.sub(ba.mul(hseg));
-      // Soft, organic fingertip contour variation
-      const edgeWob = sin(uv.x.mul(24.0).add(uv.y.mul(18.0))).mul(0.04)
-        .add(cos(uv.x.mul(43.0).sub(uv.y.mul(35.0))).mul(0.022));
+      // Isotropic 2D value-noise organic fingertip margin (ZERO diagonal zipper striping!)
+      const pN = uv.mul(asp);
+      const en1 = vnoise(pN.mul(22.0).add(vec2(u.seed, 1.3))).sub(0.5);
+      const en2 = vnoise(pN.mul(54.0).add(vec2(4.7, u.seed))).sub(0.5);
+      const edgeWob = en1.mul(0.16).add(en2.mul(0.085));
       const d = length(rel).div(u.wipeR).add(edgeWob);
-      const core = smoothstep(1.04, 0.32, d);
-      // Only pool water along un-wiped frosted/fogged outer rims (never stamps end-cap rings inside cleared path!)
-      const hasFrostOrFog = smoothstep(0.04, 0.24, phi.add(veil).add(fog));
-      const lowBias = smoothstep(0.014, -0.014, rel.y).mul(0.36).add(0.76);
-      const rim = smoothstep(0.88, 1.10, d).mul(smoothstep(1.56, 1.10, d)).mul(hasFrostOrFog).mul(lowBias);
-      const wipedW = mix(water, float(0.06), core);
-      water.assign(clamp(max(wipedW, rim.mul(0.26)), 0, 1));
-      phi.assign(phi.mul(float(1).sub(core)));
-      veil.assign(veil.mul(float(1).sub(core)));
-      fog.assign(fog.mul(float(1).sub(core)));
-      T.assign(T.mul(float(1).sub(core)));
+      // Softly feathered fingertip wipe using min() target so slow curves stay softly feathered
+      const core = smoothstep(1.16, 0.54, d);
+      const keepMask = float(1.0).sub(core);
+      // Smooth continuous wet-film footprint (NO sharp per-segment ridge that can scallop on slow curves!)
+      // glass.js derives the meniscus normal from the continuous cleared-vs-frosted boundary where water > 0.
+      const wetFootprint = smoothstep(1.32, 0.65, d).mul(0.14);
+      water.assign(clamp(max(water, wetFootprint), 0, 1));
+      phi.assign(min(phi, keepMask));
+      veil.assign(min(veil, vBase.mul(keepMask)));
+      fog.assign(min(fog, keepMask));
+      T.assign(T.mul(keepMask));
     });
 
-    // Running water droplets carve slender, crystal-clear wet trails through the frost veil & fog
+    // Running water droplets carve slender (1.5-2.5 mm), clear wet hairline trails through frost & fog
     If(u.dropTrailCount.greaterThan(0), () => {
       Loop(u.dropTrailCount, ({ i }) => {
         const seg = dropSegs.element(i);
@@ -355,12 +378,13 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
         const ba = bPt.sub(aPt).mul(asp);
         const hseg = clamp(dot(pa, ba).div(max(dot(ba, ba), 1e-8)), 0.0, 1.0);
         const dist = length(pa.sub(ba.mul(hseg))).div(max(dm.x, 1e-4));
-        const carve = smoothstep(1.26, 0.32, dist).mul(dm.y);
-        const rimWet = smoothstep(0.82, 1.24, dist).mul(smoothstep(1.85, 1.24, dist)).mul(dm.y);
-        phi.assign(phi.mul(float(1.0).sub(carve.mul(0.86))));
-        veil.assign(veil.mul(float(1.0).sub(carve.mul(0.95))));
-        fog.assign(fog.mul(float(1.0).sub(carve.mul(0.95))));
-        water.assign(clamp(max(water, carve.mul(0.14).add(rimWet.mul(0.14))), 0.0, 1.0));
+        const carve = smoothstep(1.18, 0.32, dist).mul(dm.y);
+        const keepT = float(1.0).sub(carve.mul(0.96));
+        const wetTrack = smoothstep(1.38, 0.45, dist).mul(dm.y).mul(0.11);
+        phi.assign(min(phi, float(1.0).sub(carve.mul(0.88))));
+        veil.assign(min(veil, vBase.mul(keepT)));
+        fog.assign(min(fog, keepT));
+        water.assign(clamp(max(water, wetTrack), 0.0, 1.0));
       });
     });
 
@@ -368,18 +392,33 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const isLive = u.dryGate.lessThan(0.5).and(u.fullMode.greaterThan(0.5));
     If(isLive, () => {
       const wetFreeze = smoothstep(0.14, 0.52, fog.add(water.mul(0.85))).mul(smoothstep(0.10, 0.0, breath));
-      veil.assign(clamp(veil.add(wetFreeze.mul(u.frameDt).mul(0.045).mul(max(vBase.sub(veil), 0.0))), 0, 1));
+      veil.assign(clamp(veil.add(wetFreeze.mul(u.frameDt).mul(0.032).mul(max(vBase.sub(veil), 0.0))), 0, 1));
+    });
+
+    // Organic crystalline frost reclamation during ?loop=T regrow phase
+    If(u.loopRegrow.greaterThan(0.005), () => {
+      const pN = uv.mul(asp);
+      const regNoise = vnoise(pN.mul(18.0).add(vec2(u.seed, 2.7))).mul(0.6)
+        .add(vnoise(pN.mul(44.0).add(vec2(5.1, u.seed))).mul(0.4));
+      // Frost creeps in fastest from colder margins and organic crystallization pockets
+      const growSpeed = u.loopRegrow.mul(mix(0.45, 1.45, regNoise)).mul(u.frameDt);
+      veil.assign(clamp(veil.add(max(vBase.sub(veil), 0.0).mul(clamp(growSpeed.mul(1.95), 0.0, 1.0))), 0, 1));
+      fog.assign(fog.mul(exp(u.loopRegrow.mul(-2.1).mul(u.frameDt))));
+      water.assign(water.mul(exp(u.loopRegrow.mul(-1.6).mul(u.frameDt))));
     });
 
     fog.assign(fog.mul(exp(u.fogDecay.negate().mul(u.frameDt))));
-    water.assign(water.mul(exp(float(-0.022).mul(u.frameDt))));
+    water.assign(water.mul(exp(float(-0.025).mul(u.frameDt))));
 
+    // In edge mode, spontaneous nucleation seeds delicate frost stars inside cooling breath fog;
+    // in full mode, keep the breath patch clean & silky (no patchy crystal blisters inside fog!).
     const nucStep = float(Math.max(20, Math.round(W * 0.021)));
     const ng = vec2(float(x), float(y)).div(nucStep), nc = floor(ng);
     const tq = floor(u.time.mul(30.0));
     const nfp = nc.add(h22(nc.add(tq.mul(0.37)).add(u.seed)).mul(0.8).add(0.1));
-    const nfog = smoothstep(0.32, 0.85, fog);
-    const fire = h21(nc.mul(1.37).add(tq.mul(0.113)).add(u.seed.mul(2.0))).lessThan(u.nucleate.mul(0.0042));
+    const nfog = smoothstep(0.36, 0.85, fog);
+    const nucRate = mix(float(0.0042), float(0.0), u.fullMode);
+    const fire = h21(nc.mul(1.37).add(tq.mul(0.113)).add(u.seed.mul(2.0))).lessThan(u.nucleate.mul(nucRate));
     If(fire.and(length(nfp.sub(ng)).mul(nucStep).lessThan(3.0)).and(nfog.greaterThan(0.5)), () => {
       phi.assign(1);
       T.assign(0);
@@ -446,6 +485,33 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     textureStore(tex3, uvec2(x, y), vec4(vOut.x, vOut.y, 0.0, 0.0)).toWriteOnly();
   })().compute(N);
 
+  // Snapshot / restore / blend compute kernels for exact seamless ?loop=T wrapping
+  const snapSaveK = enableSnapshot ? Fn(() => {
+    snapBufA.element(instanceIndex).assign(bufA.element(instanceIndex));
+    snapMeta.element(instanceIndex).assign(meta.element(instanceIndex));
+    snapVeil.element(instanceIndex).assign(veilArr.element(instanceIndex));
+  })().compute(N) : null;
+
+  const snapRestoreK = enableSnapshot ? Fn(() => {
+    const s = snapBufA.element(instanceIndex);
+    bufA.element(instanceIndex).assign(s);
+    bufB.element(instanceIndex).assign(s);
+    meta.element(instanceIndex).assign(snapMeta.element(instanceIndex));
+    veilArr.element(instanceIndex).assign(snapVeil.element(instanceIndex));
+  })().compute(N) : null;
+
+  const snapBlendK = enableSnapshot ? Fn(() => {
+    const a = u.snapBlend;
+    const s0 = snapBufA.element(instanceIndex);
+    const m0 = snapMeta.element(instanceIndex);
+    const v0 = snapVeil.element(instanceIndex);
+    const sN = mix(bufA.element(instanceIndex), s0, a);
+    bufA.element(instanceIndex).assign(sN);
+    bufB.element(instanceIndex).assign(sN);
+    meta.element(instanceIndex).assign(mix(meta.element(instanceIndex), m0, a));
+    veilArr.element(instanceIndex).assign(mix(veilArr.element(instanceIndex), v0, a));
+  })().compute(N) : null;
+
   let salt = 0;
   let activeTime = 0;
   let needsOutput = true;
@@ -459,6 +525,31 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
       renderer.compute(outK);
       activeTime = 0;
       needsOutput = false;
+    },
+    snapshot0() {
+      if (!snapSaveK) return;
+      renderer.compute(snapSaveK);
+    },
+    restore0() {
+      if (!snapRestoreK) return;
+      renderer.compute(snapRestoreK);
+      salt = 0;
+      liveAcc = 0;
+      activeTime = 0;
+      u.dropTrailCount.value = 0;
+      u.loopRegrow.value = 0;
+      u.breathAmt.value = 0;
+      u.wipeOn.value = 0;
+      needsOutput = true;
+    },
+    blendTo0(alpha) {
+      if (!snapBlendK || alpha <= 0) return;
+      u.snapBlend.value = Math.min(1, Math.max(0, alpha));
+      renderer.compute(snapBlendK);
+      needsOutput = true;
+    },
+    getActivity() {
+      return Math.min(1, activeTime / 24.0);
     },
     step(n = 1) {
       if (n <= 0) return;
@@ -483,7 +574,7 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     env(dt, t) {
       u.frameDt.value = dt;
       u.time.value = t;
-      const interacting = u.breathAmt.value > 0.004 || u.wipeOn.value > 0.5 || u.dropTrailCount.value > 0;
+      const interacting = u.breathAmt.value > 0.004 || u.wipeOn.value > 0.5 || u.dropTrailCount.value > 0 || u.loopRegrow.value > 0.005;
       if (interacting) activeTime = 36.0;
 
       if (u.dryGate.value > 0.001 || activeTime > 0) {

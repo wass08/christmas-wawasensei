@@ -41,11 +41,14 @@ function featherBlades(mm, ax, perp, env, spacing, seedOff) {
   return { h, cov, edge, crest, slope };
 }
 
-export function createGlassMaterial({ frost, streetTex, diffuseTex, wideDiffTex, u, layout, isMobile = false }) {
+export function createGlassMaterial({ frost, streetTex, diffuseTex, wideDiffTex, u, layout, isMobile = false, loopT = 0 }) {
   const m = new THREE.MeshBasicNodeMaterial();
   const W = frost.W, H = frost.H;
   const px = vec2(1 / W, 1 / H);
   const { noiseTile, hoarTile, veilMap } = getSharedNoiseTextures();
+  const twinkleRate = loopT > 0
+    ? (Math.max(1, Math.round((0.38 * loopT) / (Math.PI * 2))) * Math.PI * 2) / loopT
+    : 0.38;
 
   const fXS = float(layout.xS), fYR = float(layout.yR), fYT = float(layout.yT), fXB = float(layout.xB ?? 9.0);
   const fBarH = float(layout.barHalf ?? 0.014);
@@ -113,26 +116,46 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, wideDiffTex,
     const p1 = vec2(u1.y.negate(), u1.x);
     const p2 = vec2(u2.y.negate(), u2.x);
 
-    // Reuse 2.5-cell samples for BOTH macro crystal dome gradient AND water meniscus gradient!
+    // Reuse 2.5-cell samples for macro crystal dome gradient; compute continuous scallop-free
+    // meniscus gradient directly from the cleared-vs-frosted/fogged boundary weighted by wet water film!
     const e2 = px.mul(2.5);
     const sL2 = texture(frost.tex, st0.sub(vec2(e2.x, 0)));
     const sR2 = texture(frost.tex, st0.add(vec2(e2.x, 0)));
     const sD2 = texture(frost.tex, st0.sub(vec2(0, e2.y)));
     const sU2 = texture(frost.tex, st0.add(vec2(0, e2.y)));
     const domeGrad = vec2(sR2.x.sub(sL2.x), sU2.x.sub(sD2.x));
-    const wgrad = vec2(sR2.z.sub(sL2.z), sU2.z.sub(sD2.z));
 
-    let grad, lapLocal;
+    const wetPresent = smoothstep(0.025, 0.095, water);
+    let grad, lapLocal, wgrad;
     if (isMobile) {
       grad = domeGrad.mul(0.55);
       lapLocal = phi.sub(sL2.x.add(sR2.x).add(sD2.x).add(sU2.x).mul(0.25));
+      const vL2 = texture(frost.tex3, st0.sub(vec2(e2.x, 0))).x;
+      const vR2 = texture(frost.tex3, st0.add(vec2(e2.x, 0))).x;
+      const vD2 = texture(frost.tex3, st0.sub(vec2(0, e2.y))).x;
+      const vU2 = texture(frost.tex3, st0.add(vec2(0, e2.y))).x;
+      const bL = clamp(vL2.mul(1.8).add(sL2.y).add(sL2.x.mul(0.7)), 0.0, 1.0);
+      const bR = clamp(vR2.mul(1.8).add(sR2.y).add(sR2.x.mul(0.7)), 0.0, 1.0);
+      const bD = clamp(vD2.mul(1.8).add(sD2.y).add(sD2.x.mul(0.7)), 0.0, 1.0);
+      const bU = clamp(vU2.mul(1.8).add(sU2.y).add(sU2.x.mul(0.7)), 0.0, 1.0);
+      wgrad = vec2(bR.sub(bL), bU.sub(bD)).mul(wetPresent).mul(0.22);
     } else {
-      const pL = texture(frost.tex, st0.sub(vec2(px.x, 0))).x;
-      const pR = texture(frost.tex, st0.add(vec2(px.x, 0))).x;
-      const pD = texture(frost.tex, st0.sub(vec2(0, px.y))).x;
-      const pU = texture(frost.tex, st0.add(vec2(0, px.y))).x;
-      grad = vec2(pR.sub(pL), pU.sub(pD));
-      lapLocal = phi.sub(pL.add(pR).add(pD).add(pU).mul(0.25));
+      const sL1 = texture(frost.tex, st0.sub(vec2(px.x, 0)));
+      const sR1 = texture(frost.tex, st0.add(vec2(px.x, 0)));
+      const sD1 = texture(frost.tex, st0.sub(vec2(0, px.y)));
+      const sU1 = texture(frost.tex, st0.add(vec2(0, px.y)));
+      grad = vec2(sR1.x.sub(sL1.x), sU1.x.sub(sD1.x));
+      lapLocal = phi.sub(sL1.x.add(sR1.x).add(sD1.x).add(sU1.x).mul(0.25));
+      const eM = px.mul(1.5);
+      const vL = texture(frost.tex3, st0.sub(vec2(eM.x, 0))).x;
+      const vR = texture(frost.tex3, st0.add(vec2(eM.x, 0))).x;
+      const vD = texture(frost.tex3, st0.sub(vec2(0, eM.y))).x;
+      const vU = texture(frost.tex3, st0.add(vec2(0, eM.y))).x;
+      const bL = clamp(vL.mul(1.8).add(sL1.y).add(sL1.x.mul(0.7)), 0.0, 1.0);
+      const bR = clamp(vR.mul(1.8).add(sR1.y).add(sR1.x.mul(0.7)), 0.0, 1.0);
+      const bD = clamp(vD.mul(1.8).add(sD1.y).add(sD1.x.mul(0.7)), 0.0, 1.0);
+      const bU = clamp(vU.mul(1.8).add(sU1.y).add(sU1.x.mul(0.7)), 0.0, 1.0);
+      wgrad = vec2(bR.sub(bL), bU.sub(bD)).mul(wetPresent).mul(0.26);
     }
     const gradMag = length(grad);
 
@@ -294,7 +317,7 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, wideDiffTex,
     const refrIce = iceSlope.mul(0.0028).mul(totalIce);
     const refrVeil = hoarTiltVec.mul(veilGrain).mul(mix(0.0014, 0.0046, grainAmp));
     const refrFernGlow = iceSlope.mul(a).mul(hasFullMode).mul(0.0058);
-    const refrWater = wgrad.mul(0.014);
+    const refrWater = wgrad.mul(0.0065);
     const fogJitter = nMicro.rg.sub(0.5).mul(2.0);
     const refrFog = fogJitter.mul(fog).mul(0.0018);
     const refr = refrIce.add(refrWater).add(refrFog);
@@ -331,14 +354,25 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, wideDiffTex,
       0.0,
       0.56,
     );
-    const transmittedEdge = mix(clear, clear.mul(0.84).add(diff.mul(0.26)), clamp(a.mul(0.18).add(rime.mul(0.50)), 0.0, 0.78));
+    // Consistent street exposure between clear wet glass and frosted glass:
+    // Clear wet glass shows the actual street lights SHARPER and BRIGHTER (both gold AND crimson bokeh!),
+    // with a gentle wet-film veiling glare from surrounding bokeh so dark night areas read as translucent
+    // cold glass rather than pitch-black cutouts.
+    const peakClear = max(clear.r, max(clear.g, clear.b));
+    const clearBrightBoost = float(1.0).add(smoothstep(0.09, 0.52, peakClear).mul(0.82));
+    const clearExposed = clear.mul(2.15).mul(clearBrightBoost).add(diff.mul(0.24)).add(wideDiff.mul(0.14));
+    const transmittedEdge = mix(
+      clearExposed,
+      clearExposed.mul(0.84).add(diff.mul(0.30)),
+      clamp(a.mul(0.18).add(rime.mul(0.50)), 0.0, 0.78),
+    );
 
     // Thinner silky patches & old wipe smears let warm Christmas lights glow slightly tighter & more luminously
     // (staying buttery smooth by blending diff + wideDiff with a soft floor so no tap rings ever appear!).
     const veilClarity = smoothstep(0.28, 0.05, veilRaw).mul(float(1.0).sub(grainAmp.mul(0.55))).mul(0.06);
     const veilSoftBack = mix(diff, wideDiff, clamp(veilRaw.mul(0.72).add(0.18), 0.18, 0.86));
-    const veilBack = mix(veilSoftBack, clear.mul(0.90).add(diff.mul(0.22)), veilClarity)
-      .mul(mix(1.62, 0.92, veilRaw))
+    const veilBack = mix(veilSoftBack, clearExposed.mul(0.52).add(diff.mul(0.28)), veilClarity)
+      .mul(mix(1.22, 0.80, veilRaw))
       .mul(mix(0.92, 1.14, veilCryst.mul(0.45).add(veilMicro.mul(0.55))));
     const fernRelief = float(1.0)
       .sub(a.mul(0.04).mul(fernFade).mul(veilDiffMix).mul(float(1.0).sub(sharpRim.mul(0.85))))
@@ -402,7 +436,7 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, wideDiffTex,
     const gh = hash(gid.add(17.0));
     const gJitter = vec2(hash(gid.mul(3.0).add(1.0)), hash(gid.mul(5.0).add(2.0))).sub(0.5).mul(0.68);
     const gpos = fract(mm.mul(1.95)).sub(0.5).sub(gJitter);
-    const viewPhase = gh.mul(137.0).add(V.x.mul(380.0)).add(V.y.mul(320.0)).add(u.time.mul(0.38));
+    const viewPhase = gh.mul(137.0).add(V.x.mul(380.0)).add(V.y.mul(320.0)).add(u.time.mul(float(twinkleRate)));
     const tw = pow(max(sin(viewPhase), 0.0), 52.0);
     const glintMask = smoothstep(0.13, 0.0, length(gpos))
       .mul(select(gh.greaterThan(0.86), float(1.0), float(0.0)))
@@ -427,46 +461,58 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, wideDiffTex,
       .add(vec3(0.78, 0.90, 1.0).mul(iceSpecRim))
       .add(glintCol);
 
-    // ---- BREATH CONDENSATION FOG (Silky milky micro-droplet Mie scattering mist) ----
-    const wispMix = nFine.r.mul(0.65).add(nFine.g.mul(0.35));
+    // ---- BREATH CONDENSATION FOG (Silky milky micro-droplet Mie scattering mist, lights glowing softly) ----
+    const wispMix = nFine.r.mul(0.62).add(nFine.g.mul(0.38));
     const microDroplets = nMicro.r.mul(0.55).add(nMicro.a.mul(0.45));
-    const fogA = smoothstep(0.02, 0.72, fog.mul(mix(0.68, 1.26, wispMix))).mul(0.90);
-    const fogBack = diff.mul(1.85).add(vec3(lumBack).mul(0.50));
-    const fogRoom = vec3(0.92, 0.87, 0.81).mul(room).mul(0.14);
-    const fogSky = vec3(0.46, 0.56, 0.74).mul(0.055);
-    const dropSparkle = pow(hoarId, 20.0).mul(fogA).mul(0.38);
+    const fogA = smoothstep(0.015, 0.58, fog.mul(mix(0.76, 1.24, wispMix))).mul(0.92);
+    const fogDiff = mix(diff, wideDiff, 0.34);
+    const fogBack = fogDiff.mul(1.75).add(vec3(lumBack.mul(0.32).add(lumWide.mul(0.18))));
+    const fogRoom = vec3(0.96, 0.90, 0.83).mul(room).mul(0.105);
+    const fogSky = vec3(0.48, 0.62, 0.84).mul(0.068);
+    const dropSparkle = pow(hoarId, 20.0).mul(fogA).mul(0.24);
     const fogCol = fogBack.add(fogRoom).add(fogSky)
-      .mul(mix(0.88, 1.12, microDroplets))
+      .mul(mix(0.91, 1.09, microDroplets))
       .add(vec3(1.0, 0.92, 0.84).mul(dropSparkle));
 
-    col = mix(col, fogCol, fogA.mul(float(1.0).sub(a.mul(0.50))));
+    col = mix(col, fogCol, fogA.mul(float(1.0).sub(a.mul(0.45))));
 
-    // ---- WET WATER FILM & FINGER-STROKE / DROP-TRAIL MENISCUS ----
+    // ---- WET WATER FILM & NATURAL DIRECTIONAL MENISCUS GLINT ALONG STROKE & DRIP EDGES ----
+    // Derived from the continuous frost/fog boundary gradient where wet film is present:
+    // ZERO segment scalloping, single razor-delicate bright liquid meniscus catching the room lamp!
     const wl = length(wgrad);
-    const nWater = normalize(vec3(wgrad.mul(-5.4), 1.0));
-    const waterSpec = pow(max(dot(nWater, Hroom), 0.0), 120.0)
-      .mul(smoothstep(0.018, 0.105, wl))
-      .mul(float(1.0).sub(a.mul(0.6)))
-      .mul(0.85);
-    const waterRim = pow(max(dot(nWater, normalize(vec3(-0.3, 0.4, 0.9).add(V))), 0.0), 64.0)
-      .mul(smoothstep(0.020, 0.115, wl))
-      .mul(float(1.0).sub(a.mul(0.6)))
-      .mul(0.22);
-    const wetEdgeDark = smoothstep(0.035, 0.15, wl).mul(smoothstep(0.14, 0.36, water)).mul(0.09);
-    col = col.mul(float(1.0).sub(wetEdgeDark))
-      .add(vec3(1.0, 0.87, 0.70).mul(waterSpec).mul(room))
-      .add(vec3(0.74, 0.84, 0.98).mul(waterRim));
+    const nWater = normalize(vec3(wgrad.mul(-4.8), 1.0));
+    const rimEdgeMask = smoothstep(0.018, 0.11, wl)
+      .mul(float(1.0).sub(a.mul(0.55)))
+      .mul(mix(0.55, 1.25, nMicro.g));
+    const waterSpec = pow(max(dot(nWater, Hroom), 0.0), 68.0)
+      .mul(rimEdgeMask)
+      .mul(1.75);
+    const waterRim = pow(max(dot(nWater, normalize(vec3(-0.35, 0.45, 0.85).add(V))), 0.0), 30.0)
+      .mul(rimEdgeMask)
+      .mul(0.52);
+    // Subtle directional backlit-bokeh refraction catch right on the thin liquid lip
+    const meniscusBackCatch = diff.mul(0.32)
+      .add(vec3(1.0, 0.88, 0.72).mul(room).mul(0.048).mul(max(dot(nWater, Lroom), 0.0)))
+      .mul(rimEdgeMask);
+    // Subtle glossy wet film sheen inside cleared wet glass
+    const wetSheen = smoothstep(0.025, 0.095, water).mul(float(1.0).sub(veilDiffMix)).mul(float(1.0).sub(fogA))
+      .mul(fresnel.mul(0.22).add(0.018));
+    col = col
+      .add(meniscusBackCatch)
+      .add(vec3(1.0, 0.90, 0.74).mul(waterSpec).mul(room))
+      .add(vec3(0.76, 0.88, 1.0).mul(waterRim))
+      .add(vec3(0.58, 0.68, 0.86).mul(wetSheen));
 
     // ---- OBLIQUE GLASS FRESNEL REFLECTION + SUBTLE SMUDGES + FRAME CONTACT AO ----
     const R = vec3(V.x.negate(), V.y.negate(), V.z);
     const lampDirRefl = normalize(vec3(0.55, 0.35, 0.75));
-    const lampSpot = exp(length(R.xy.sub(lampDirRefl.xy)).mul(-4.5)).mul(0.060);
-    const roomGrad = mix(vec3(0.020, 0.016, 0.013), vec3(0.056, 0.043, 0.032), clamp(R.y.mul(0.5).add(0.5), 0, 1));
+    const lampSpot = exp(length(R.xy.sub(lampDirRefl.xy)).mul(-4.5)).mul(0.085);
+    const roomGrad = mix(vec3(0.028, 0.022, 0.018), vec3(0.072, 0.056, 0.042), clamp(R.y.mul(0.5).add(0.5), 0, 1));
     const smudge = mix(rimeNoise, nFine.r, 0.35);
-    const glassRefl = roomGrad.add(vec3(1.0, 0.80, 0.58).mul(lampSpot))
-      .mul(fresnel.mul(2.8).add(0.14))
+    const glassRefl = roomGrad.add(vec3(1.0, 0.82, 0.62).mul(lampSpot))
+      .mul(fresnel.mul(3.2).add(0.18))
       .mul(room)
-      .mul(mix(0.72, 1.28, smudge));
+      .mul(mix(0.76, 1.24, smudge));
     col = col.add(glassRefl.mul(float(1.0).sub(a.mul(0.62))).mul(float(1.0).sub(veilGrain.mul(0.72))).mul(float(1.0).sub(fogA.mul(0.65))));
 
     // Crisp contact shadow right where the glass meets the wooden putty fillet
