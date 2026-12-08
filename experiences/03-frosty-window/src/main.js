@@ -76,7 +76,10 @@ camera.lookAt(rig.target);
 // ---------------------------------------------------------------------------
 // Frost Simulation (GPU Kobayashi phase-field on pane UV)
 // ---------------------------------------------------------------------------
-const { GW, GH, params: frostParams } = frostSetup({ isMobile, layout, regionW, regionH });
+const FULL = q.get('frost') !== 'edge';   // default: fully frosted pane; ?frost=edge = frosted frame only
+const { GW, GH, params: frostParams } = frostSetup({ isMobile, layout, regionW, regionH, full: FULL });
+if (q.has('fs')) frostParams.fullSeeds = +q.get('fs');
+if (q.has('fsc')) frostParams.fullScale = +q.get('fsc');
 const frost = createFrost(renderer, { W: GW, H: GH, seed: +(q.get('seed') ?? 13), params: frostParams });
 frost.init();
 
@@ -135,12 +138,15 @@ const comp = new THREE.Scene();
   const bu = {
     coc: uCoc,
     aspect: uAspect,
-    gain: uniform(+(q.get('bk') ?? 0.62)),
+    gain: uniform(+(q.get('bk') ?? 0.4)),
     focusDist: uFocusDist,
     tanHalfFov: uTanHalfFov,
     resY: uStreetResY,
   };
-  comp.add(createBokeh(street.lights, bu, { baseTex: baseRT.texture }));
+  // ?lights=0..1 thins the point lights (deterministic per light)
+  const keep = +(q.get('lights') ?? 0.6);
+  const thinned = street.lights.filter((l, i) => ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 < keep || l.keep);
+  comp.add(createBokeh(thinned, bu, { baseTex: baseRT.texture }));
   const dynBokeh = createBokeh(street.dynamicLights, bu, { baseTex: baseRT.texture });
   street.setDynamicMesh(dynBokeh);
   comp.add(dynBokeh);

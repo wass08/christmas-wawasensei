@@ -49,7 +49,7 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     breathPos: uniform(new THREE.Vector2(-9, -9)), breathAmt: uniform(0), breathR: uniform(0.115),
     wipeA: uniform(new THREE.Vector2(-9, -9)), wipeB: uniform(new THREE.Vector2(-9, -9)), wipeR: uniform(0.024), wipeOn: uniform(0),
     thickRate: uniform(0.065), dryGate: uniform(1), nucleate: uniform(1), fogDecay: uniform(0.11), aspect: uniform(W / H),
-    edgeSeeds: uniform(params.edgeSeeds ?? 1), interiorSeeds: uniform(params.interiorSeeds ?? 0.04), centerSeed: uniform(params.centerSeed ?? 0),
+    edgeSeeds: uniform(params.edgeSeeds ?? 1), interiorSeeds: uniform(params.interiorSeeds ?? 0.04), centerSeed: uniform(params.centerSeed ?? 0), fullSeeds: uniform(params.fullSeeds ?? 0), fullScale: uniform(params.fullScale ?? 40),
     barU0: uniform(params.barU0 ?? 2), barU1: uniform(params.barU1 ?? 2),
   };
 
@@ -115,11 +115,16 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const isDust = length(sfp.sub(sp)).mul(dustScale).lessThan(2.2)
       .and(h21(sc2.add(u.seed.mul(9.1))).lessThan(u.interiorSeeds.mul(edgeZone)));
 
+    // full pane: a finer jittered lattice of nuclei (dust, micro-scratches) everywhere
+    const fs = vec2(float(x), float(y)).div(u.fullScale);
+    const fc = floor(fs);
+    const ffp = fc.add(h22(fc.add(u.seed.mul(2.3))).mul(0.8).add(0.1));
+    const isFull = length(ffp.sub(fs)).mul(u.fullScale).lessThan(2.2).and(h21(fc.add(u.seed.mul(4.7))).lessThan(u.fullSeeds));
     const isCenter = length(vec2(float(x).sub(W / 2), float(y).sub(H / 2))).lessThan(4.0).and(u.centerSeed.greaterThan(0.5));
 
     const isBar = ux.greaterThan(u.barU0).and(ux.lessThan(u.barU1));
     const isEdge = thinRim.or(botSeed).or(leftSeed).or(topSeed);
-    const phi = select(isEdge.or(isDust).or(isCenter).or(isBar), float(1), float(0));
+    const phi = select(isEdge.or(isDust).or(isCenter).or(isBar).or(isFull), float(1), float(0));
     bufA.element(instanceIndex).assign(vec4(phi, 0, 0, 0));
     bufB.element(instanceIndex).assign(vec4(phi, 0, 0, 0));
     meta.element(instanceIndex).assign(vec4(0, 0, 0, ang));

@@ -1,5 +1,5 @@
 // Frost solver resolution + parameters (kept out of main.js so the frost look can be tuned alone).
-export function frostSetup({ isMobile, layout, regionW, regionH }) {
+export function frostSetup({ isMobile, layout, regionW, regionH, full = false }) {
   // High grid resolution on desktop (1600x933) and portrait/mobile (1088x635) so primary fern
   // stems stay razor-fine even in 540x960 portrait close-ups. Live idle frames skip compute
   // dispatches in frost.js, keeping GPU cost minimal.
@@ -28,6 +28,8 @@ export function frostSetup({ isMobile, layout, regionW, regionH }) {
     teqWater: 1.26,
     teqGrad: 0.36,
     interiorSeeds: 0.045,
+    // full: crystals nucleate all over the pane (dust/scratches) so the whole glass frosts over
+    fullSeeds: full ? 0.55 : 0,
     liveStepScale: isMobile ? 0.45 : 0.55,
     barU0: (layout.xB - layout.barHalf - layout.rx0) / regionW,
     barU1: (layout.xB + layout.barHalf - layout.rx0) / regionW,
