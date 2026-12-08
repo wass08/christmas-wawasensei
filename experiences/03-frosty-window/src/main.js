@@ -6,6 +6,7 @@ import {
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { createFrost } from './frost.js';
+import { frostSetup } from './frostSetup.js';
 import { createStreet } from './street.js';
 import { createBokeh, snowLights, discBlur } from './bokeh.js';
 import { createGlassMaterial } from './glass.js';
@@ -75,30 +76,8 @@ camera.lookAt(rig.target);
 // ---------------------------------------------------------------------------
 // Frost Simulation (GPU Kobayashi phase-field on pane UV)
 // ---------------------------------------------------------------------------
-const maxSide = isMobile ? 640 : 1152;
-const cellsPerM = maxSide / Math.max(regionW, regionH);
-const GW = Math.round(regionW * cellsPerM);
-const GH = Math.round(regionH * cellsPerM);
-
-const frost = createFrost(renderer, {
-  W: GW,
-  H: GH,
-  seed: +(q.get('seed') ?? 13),
-  params: {
-    K: 2.85,
-    delta: 0.052,
-    noise: 0.24,
-    epsBar: 0.0068,
-    grain: isMobile ? 60 : 96,
-    teqDry: 1.38,
-    teqFog: 1.44,
-    teqWater: 1.12,
-    teqGrad: 0.24,
-    interiorSeeds: 0.0,
-    barU0: (layout.xB - layout.barHalf - layout.rx0) / regionW,
-    barU1: (layout.xB + layout.barHalf - layout.rx0) / regionW,
-  },
-});
+const { GW, GH, params: frostParams } = frostSetup({ isMobile, layout, regionW, regionH });
+const frost = createFrost(renderer, { W: GW, H: GH, seed: +(q.get('seed') ?? 13), params: frostParams });
 frost.init();
 
 // ---------------------------------------------------------------------------
