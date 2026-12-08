@@ -12,16 +12,22 @@ import { createBokeh, snowLights, preBlurStreet, bokehGather, discBlur } from '.
 import { createGlassMaterial } from './glass.js';
 import { createFrame } from './frame.js';
 import { createCup } from './cup.js';
+import { createDrops } from './drops.js';
 
 const q = new URLSearchParams(location.search);
 const app = document.getElementById('app');
-const isMobile = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;
+const mobileParam = q.get('mobile');
+const isMobile = mobileParam === '1'
+  ? true
+  : mobileParam === '0'
+    ? false
+    : (matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600);
 
 // ---------------------------------------------------------------------------
 // Renderer
 // ---------------------------------------------------------------------------
 const renderer = new THREE.WebGPURenderer({ antialias: false });
-renderer.setPixelRatio(Math.min(devicePixelRatio, isMobile ? 2 : 1.5));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.AgXToneMapping;
 renderer.toneMappingExposure = 1.12;
@@ -113,20 +119,20 @@ const blurQuad = new THREE.QuadMesh(new THREE.MeshBasicNodeMaterial());
 blurQuad.material.fragmentNode = bokehGather(
   preBlurRT.texture,
   { coc: uCoc, aspect: uAspect, focusDist: uFocusDist },
-  isMobile ? 32 : 80,
+  isMobile ? 20 : 44,
 );
 
 const diffQuad = new THREE.QuadMesh(new THREE.MeshBasicNodeMaterial());
 diffQuad.material.colorNode = discBlur(
   streetRT.texture,
-  vec2(uCoc.mul(1.55).div(uAspect), uCoc.mul(1.55)),
+  vec2(uCoc.mul(1.18).div(uAspect), uCoc.mul(1.18)),
   isMobile ? 20 : 32,
 );
 
 const wideDiffQuad = new THREE.QuadMesh(new THREE.MeshBasicNodeMaterial());
 wideDiffQuad.material.colorNode = discBlur(
   diffRT.texture,
-  vec2(uCoc.mul(3.4).div(uAspect), uCoc.mul(3.4)),
+  vec2(uCoc.mul(3.1).div(uAspect), uCoc.mul(3.1)),
   isMobile ? 16 : 24,
 );
 
@@ -155,16 +161,18 @@ const comp = new THREE.Scene();
   const thinned = keep >= 0.999
     ? street.lights
     : street.lights.filter((l, i) => ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 < keep || l.keep);
-  comp.add(createBokeh(thinned, bu, { baseTex: baseRT.texture }));
-  const dynBokeh = createBokeh(street.dynamicLights, bu, { baseTex: baseRT.texture });
+  comp.add(createBokeh(thinned, bu, { baseTex: baseRT.texture, isMobile }));
+  const dynBokeh = createBokeh(street.dynamicLights, bu, { baseTex: baseRT.texture, isMobile });
   street.setDynamicMesh(dynBokeh);
   comp.add(dynBokeh);
   comp.add(createBokeh(
-    snowLights(isMobile ? 45 : 75),
+    snowLights(isMobile ? 25 : 55),
     { ...bu, gain: uniform(0.62) },
-    { snow: true, baseTex: baseRT.texture },
+    { snow: true, baseTex: baseRT.texture, isMobile },
   ));
 }
+
+let streetForceRender = true;
 
 function resizeTargets() {
   const w = W0(), h = H0();
@@ -174,13 +182,14 @@ function resizeTargets() {
   preBlurRT.setSize(bw, bh);
   blurRT.setSize(bw, bh);
   uBaseTexel.value.set(1 / bw, 1 / bh);
-  // Full native resolution on desktop for razor-crisp anti-aliased 1080p bokeh disc edges; 0.65x on mobile.
-  const sw = isMobile ? Math.ceil(w * 0.65) : w;
-  const sh = isMobile ? Math.ceil(h * 0.65) : h;
+  // Crisp native res on desktop; lean 0.55x on mobile for fast phone frame times.
+  const sw = isMobile ? Math.ceil(w * 0.55) : w;
+  const sh = isMobile ? Math.ceil(h * 0.55) : h;
   streetRT.setSize(sw, sh);
   uStreetResY.value = sh;
-  diffRT.setSize(Math.ceil(w / 4), Math.ceil(h / 4));
-  wideDiffRT.setSize(Math.ceil(w / 12), Math.ceil(h / 12));
+  diffRT.setSize(Math.ceil(w / (isMobile ? 6 : 4)), Math.ceil(h / (isMobile ? 6 : 4)));
+  wideDiffRT.setSize(Math.ceil(w / (isMobile ? 14 : 12)), Math.ceil(h / (isMobile ? 14 : 12)));
+  streetForceRender = true;
 }
 resizeTargets();
 
@@ -232,6 +241,7 @@ const glassMat = createGlassMaterial({
   diffuseTex: diffRT.texture,
   wideDiffTex: wideDiffRT.texture,
   layout,
+  isMobile,
   u: {
     room: uRoom,
     time: uTime,
@@ -244,6 +254,18 @@ const glassMat = createGlassMaterial({
 const pane = new THREE.Mesh(new THREE.PlaneGeometry(regionW, regionH), glassMat);
 pane.position.set((layout.rx0 + layout.rx1) / 2, (layout.ry0 + layout.ry1) / 2, 0);
 scene.add(pane);
+
+const drops = createDrops({
+  layout,
+  regionW,
+  regionH,
+  streetTex: streetRT.texture,
+  baseTex: baseRT.texture,
+  u: { room: uRoom, aspect: uAspect },
+  isMobile,
+  seed: +(q.get('seed') ?? 13) + 28,
+});
+scene.add(drops.mesh);
 
 const frame = await createFrame({ layout });
 scene.add(frame);
@@ -409,6 +431,9 @@ let lastNow = performance.now();
 let t = 0, iterAcc = 0;
 const camOff = new THREE.Vector2();
 const curTarget = new THREE.Vector3();
+const lastStreetCam = new THREE.Vector3(1e9, 1e9, 1e9);
+let lastStreetT = -1e9;
+const streetInterval = isMobile ? 1 / 20 : 1 / 36;
 
 function frameStep() {
   const now = performance.now();
@@ -431,6 +456,18 @@ function frameStep() {
   } else {
     fu.wipeOn.value = 0;
   }
+
+  // Deterministic water droplets: nucleate/grow along stroke edges & breath zones, run down & carve trails
+  const dropRes = drops.update({
+    dt,
+    breathActive: held,
+    breathPos: fu.breathPos.value,
+    breathAmt: fu.breathAmt.value,
+    wipeOn: fu.wipeOn.value > 0.5,
+    wipeA: fu.wipeA.value,
+    wipeB: fu.wipeB.value,
+  });
+  frost.setDropTrails(dropRes.trailSegs, dropRes.trailMetas, dropRes.trailCount);
 
   frost.env(dt, t);
   iterAcc += ITERS_PER_S * dt;
@@ -461,23 +498,30 @@ function frameStep() {
   camera.lookAt(curTarget);
   uCam.value.copy(camOff);
 
-  street.update(t);
   cup.update(t, dt);
 
-  // Street passes (rendered with the same oblique 3D camera -> exact perspective & parallax!)
-  renderer.setRenderTarget(baseRT);
-  renderer.render(street.base, camera);
-  renderer.setRenderTarget(preBlurRT);
-  preBlurQuad.render(renderer);
-  renderer.setRenderTarget(blurRT);
-  blurQuad.render(renderer);
-  renderer.setRenderTarget(streetRT);
-  renderer.render(comp, camera);
-  renderer.setRenderTarget(diffRT);
-  diffQuad.render(renderer);
-  renderer.setRenderTarget(wideDiffRT);
-  wideDiffQuad.render(renderer);
-  renderer.setRenderTarget(null);
+  // Street passes: re-render on camera parallax motion or at deterministic background cadence
+  // (avoids redundant 6-pass blurred street renders on idle 120Hz frames!).
+  const camMoved = camera.position.distanceToSquared(lastStreetCam) > 2.5e-7;
+  if (streetForceRender || camMoved || (t - lastStreetT) >= streetInterval) {
+    streetForceRender = false;
+    lastStreetCam.copy(camera.position);
+    lastStreetT = t;
+    street.update(t);
+    renderer.setRenderTarget(baseRT);
+    renderer.render(street.base, camera);
+    renderer.setRenderTarget(preBlurRT);
+    preBlurQuad.render(renderer);
+    renderer.setRenderTarget(blurRT);
+    blurQuad.render(renderer);
+    renderer.setRenderTarget(streetRT);
+    renderer.render(comp, camera);
+    renderer.setRenderTarget(diffRT);
+    diffQuad.render(renderer);
+    renderer.setRenderTarget(wideDiffRT);
+    wideDiffQuad.render(renderer);
+    renderer.setRenderTarget(null);
+  }
 
   pipeline.render();
 }
@@ -486,4 +530,4 @@ renderer.setAnimationLoop(frameStep);
 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 document.body.classList.add('ready');
 app.dataset.ready = 'true';
-if (import.meta.env.DEV) window.__fw = { renderer, camera, frost, layout, input, street, THREE };
+if (import.meta.env.DEV) window.__fw = { renderer, camera, frost, drops, cup, layout, input, street, THREE };

@@ -3,7 +3,7 @@ export function frostSetup({ isMobile, layout, regionW, regionH, full = false })
   // High grid resolution on desktop (1600x933) and portrait/mobile (1088x635) so primary fern
   // stems stay razor-fine even in 540x960 portrait close-ups. Live idle frames skip compute
   // dispatches in frost.js, keeping GPU cost minimal.
-  const maxSide = isMobile ? 1088 : 1600;
+  const maxSide = isMobile ? 864 : 1600;
   const cellsPerM = maxSide / Math.max(regionW, regionH);
   const GW = Math.round(regionW * cellsPerM);
   const GH = Math.round(regionH * cellsPerM);
@@ -23,7 +23,7 @@ export function frostSetup({ isMobile, layout, regionW, regionH, full = false })
     K: full ? 3.76 : 3.25,
     noise: full ? 0.68 : 0.58,
     cool: full ? 0.28 : 0.46,
-    grain: full ? (isMobile ? 128 : 186) : (isMobile ? 96 : 144),
+    grain: full ? (isMobile ? 104 : 186) : (isMobile ? 84 : 144),
     teqDry: full ? 1.40 : 1.38,
     teqFog: 1.52,
     teqWater: 1.26,

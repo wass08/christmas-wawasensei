@@ -3,9 +3,9 @@
 // tapering feathery fronds, and coupled breath condensation / finger-wipe water film dynamics.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, If, instancedArray, instanceIndex, uniform, float, int, vec2, vec4,
+  Fn, If, Loop, instancedArray, instanceIndex, uniform, float, int, vec2, vec4,
   hash, uint, atan, cos, sin, clamp, max, min, mix, smoothstep, textureStore, uvec2,
-  exp, abs, length, dot, fract, floor, select,
+  exp, abs, length, dot, fract, floor, select, storage,
 } from 'three/tsl';
 
 export const FROST_DEFAULTS = {
@@ -28,6 +28,15 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
   const orient = instancedArray(N, 'float');
   const meta = instancedArray(N, 'vec4'); // thickness, growth direction (x, y), crystal lattice angle
   const veilArr = instancedArray(N, 'vec2'); // x = live hoarfrost veil (0..1), y = natural thickness map
+
+  // Dynamic water-drop trail carving buffers (filled only when drops are actively running!)
+  const MAX_DROP_TRAILS = 32;
+  const dropSegsData = new Float32Array(MAX_DROP_TRAILS * 4);
+  const dropMetaData = new Float32Array(MAX_DROP_TRAILS * 4);
+  const dropSegsAttr = new THREE.StorageBufferAttribute(dropSegsData, 4);
+  const dropMetaAttr = new THREE.StorageBufferAttribute(dropMetaData, 4);
+  const dropSegs = storage(dropSegsAttr, 'vec4', MAX_DROP_TRAILS);
+  const dropMeta = storage(dropMetaAttr, 'vec4', MAX_DROP_TRAILS);
 
   const mkTex = () => {
     const t = new THREE.StorageTexture(W, H);
@@ -53,6 +62,7 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     thickRate: uniform(0.065), dryGate: uniform(1), nucleate: uniform(1), fogDecay: uniform(0.11), aspect: uniform(W / H),
     edgeSeeds: uniform(params.edgeSeeds ?? 1), interiorSeeds: uniform(params.interiorSeeds ?? 0.04), centerSeed: uniform(params.centerSeed ?? 0), fullMode: uniform(params.fullMode ?? 0),
     barU0: uniform(params.barU0 ?? 2), barU1: uniform(params.barU1 ?? 2),
+    dropTrailCount: uniform(0, 'int'),
   };
 
   const Wi = int(W), Hi = int(H);
@@ -167,7 +177,7 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const streak = sin(ux.mul(24.0).add(sin(uy.mul(4.2)).mul(2.3)).add(u.seed)).mul(0.5).add(0.5);
     const vCloud = cloud1.mul(0.46).add(cloud2.mul(0.26).add(cloud3.mul(0.15)).add(streak.mul(0.13)));
 
-    const veilBase = clamp(float(0.16).add(vCloud.mul(0.34)).add(vEdgeCold), 0.20, 1.0);
+    const veilBase = clamp(float(0.11).add(vCloud.mul(0.36)).add(vEdgeCold), 0.13, 1.0);
     const veilInit = select(u.fullMode.greaterThan(0.5), veilBase, float(0.0));
     veilArr.element(instanceIndex).assign(vec2(veilInit, veilBase));
   })().compute(N);
@@ -316,16 +326,42 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
       const pa = uv.sub(u.wipeA).mul(asp), ba = u.wipeB.sub(u.wipeA).mul(asp);
       const tRaw = dot(pa, ba).div(max(dot(ba, ba), 1e-8));
       const hseg = clamp(tRaw, 0, 1);
-      const d = length(pa.sub(ba.mul(hseg))).div(u.wipeR);
-      const core = smoothstep(1.0, 0.42, d);
-      const sideMask = smoothstep(-0.02, 0.06, tRaw).mul(smoothstep(1.02, 0.94, tRaw));
-      const rim = smoothstep(0.80, 1.06, d).mul(smoothstep(1.48, 1.06, d)).mul(sideMask);
-      const wipedW = mix(water, float(0.08), core);
-      water.assign(clamp(max(wipedW, rim.mul(0.24)), 0, 1));
+      const rel = pa.sub(ba.mul(hseg));
+      // Soft, organic fingertip contour variation
+      const edgeWob = sin(uv.x.mul(24.0).add(uv.y.mul(18.0))).mul(0.04)
+        .add(cos(uv.x.mul(43.0).sub(uv.y.mul(35.0))).mul(0.022));
+      const d = length(rel).div(u.wipeR).add(edgeWob);
+      const core = smoothstep(1.04, 0.32, d);
+      // Only pool water along un-wiped frosted/fogged outer rims (never stamps end-cap rings inside cleared path!)
+      const hasFrostOrFog = smoothstep(0.04, 0.24, phi.add(veil).add(fog));
+      const lowBias = smoothstep(0.014, -0.014, rel.y).mul(0.36).add(0.76);
+      const rim = smoothstep(0.88, 1.10, d).mul(smoothstep(1.56, 1.10, d)).mul(hasFrostOrFog).mul(lowBias);
+      const wipedW = mix(water, float(0.06), core);
+      water.assign(clamp(max(wipedW, rim.mul(0.26)), 0, 1));
       phi.assign(phi.mul(float(1).sub(core)));
       veil.assign(veil.mul(float(1).sub(core)));
       fog.assign(fog.mul(float(1).sub(core)));
       T.assign(T.mul(float(1).sub(core)));
+    });
+
+    // Running water droplets carve slender, crystal-clear wet trails through the frost veil & fog
+    If(u.dropTrailCount.greaterThan(0), () => {
+      Loop(u.dropTrailCount, ({ i }) => {
+        const seg = dropSegs.element(i);
+        const dm = dropMeta.element(i);
+        const aPt = seg.xy;
+        const bPt = seg.zw;
+        const pa = uv.sub(aPt).mul(asp);
+        const ba = bPt.sub(aPt).mul(asp);
+        const hseg = clamp(dot(pa, ba).div(max(dot(ba, ba), 1e-8)), 0.0, 1.0);
+        const dist = length(pa.sub(ba.mul(hseg))).div(max(dm.x, 1e-4));
+        const carve = smoothstep(1.26, 0.32, dist).mul(dm.y);
+        const rimWet = smoothstep(0.82, 1.24, dist).mul(smoothstep(1.85, 1.24, dist)).mul(dm.y);
+        phi.assign(phi.mul(float(1.0).sub(carve.mul(0.86))));
+        veil.assign(veil.mul(float(1.0).sub(carve.mul(0.95))));
+        fog.assign(fog.mul(float(1.0).sub(carve.mul(0.95))));
+        water.assign(clamp(max(water, carve.mul(0.14).add(rimWet.mul(0.14))), 0.0, 1.0));
+      });
     });
 
     // Live full-mode hoarfrost veil slowly re-forms ONLY where fogged/wet (after warm breath stops)
@@ -447,13 +483,23 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     env(dt, t) {
       u.frameDt.value = dt;
       u.time.value = t;
-      const interacting = u.breathAmt.value > 0.004 || u.wipeOn.value > 0.5;
+      const interacting = u.breathAmt.value > 0.004 || u.wipeOn.value > 0.5 || u.dropTrailCount.value > 0;
       if (interacting) activeTime = 36.0;
 
       if (u.dryGate.value > 0.001 || activeTime > 0) {
         renderer.compute(envK);
         if (u.dryGate.value <= 0.001) activeTime = Math.max(0, activeTime - dt);
         needsOutput = true;
+      }
+    },
+    setDropTrails(segs, metas, count) {
+      const n = Math.min(MAX_DROP_TRAILS, count | 0);
+      u.dropTrailCount.value = n;
+      if (n > 0) {
+        dropSegsData.set(segs.subarray(0, n * 4));
+        dropMetaData.set(metas.subarray(0, n * 4));
+        dropSegsAttr.needsUpdate = true;
+        dropMetaAttr.needsUpdate = true;
       }
     },
     output() {

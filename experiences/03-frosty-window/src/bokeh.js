@@ -11,8 +11,9 @@ import * as THREE from 'three/webgpu';
 import {
   Fn, Loop, vec2, vec3, vec4, float, uv, screenUV, texture, cos, sin, sqrt, length, smoothstep,
   mix, max, min, clamp, fract, instancedBufferAttribute, cameraProjectionMatrix, cameraViewMatrix,
-  positionGeometry, varying, time, select, abs, mx_noise_float,
+  positionGeometry, varying, time, select, abs,
 } from 'three/tsl';
+import { getSharedNoiseTextures } from './noiseTex.js';
 
 export const FOCUS_M = 0.55;      // focus plane on the frosted window pane (~0.55 m)
 export const DEPTH_SCALE = 4.5;   // hyperbolic depth encoding scale (high precision 0.5m..50m)
@@ -168,7 +169,8 @@ const smax = (a, b, k) => {
  * u: { coc, aspect, gain, focusDist, tanHalfFov, resY, time }
  * baseTex: depth-encoded street render target texture for real foreground silhouette occlusion
  */
-export function createBokeh(lights, u, { snow = false, baseTex = null } = {}) {
+export function createBokeh(lights, u, { snow = false, baseTex = null, isMobile = false } = {}) {
+  const { noiseTile } = getSharedNoiseTextures();
   const n = lights.length;
   const pa = new Float32Array(n * 4);
   const ca = new Float32Array(n * 4);
@@ -283,14 +285,15 @@ export function createBokeh(lights, u, { snow = false, baseTex = null } = {}) {
         .mul(onionMask),
     );
 
-    // Subtle real-lens glass mottling & tiny pupil dust specks (anchored in pupil space q)
-    const dustCoord = q.mul(3.4).add(vCenter.mul(0.22));
-    const mottle = mx_noise_float(vec3(dustCoord, 1.3)).mul(0.075)
-      .add(mx_noise_float(vec3(q.mul(8.5).add(vCenter.mul(0.12)), 4.7)).mul(0.035));
-    // Two whisper-faint lens element dust motes (identical pupil position across discs = real glass!)
-    const dSpeck1 = smoothstep(0.11, 0.03, length(q.sub(vec2(0.26, -0.21)))).mul(0.105);
-    const dSpeck2 = smoothstep(0.08, 0.02, length(q.sub(vec2(-0.34, 0.19)))).mul(0.085);
-    const dustFactor = float(1.0).add(mottle.mul(pointness)).sub(dSpeck1.add(dSpeck2).mul(pointness));
+    // Subtle real-lens glass mottling & tiny pupil dust specks (1 fast texture lookup, zero 3D noise!)
+    let dustFactor = float(1.0);
+    if (!isMobile && !snow) {
+      const mTex = texture(noiseTile, q.mul(0.32).add(vCenter.mul(0.08)));
+      const mottle = mTex.g.sub(0.5).mul(0.14).add(mTex.b.sub(0.5).mul(0.07));
+      const dSpeck1 = smoothstep(0.11, 0.03, length(q.sub(vec2(0.26, -0.21)))).mul(0.105);
+      const dSpeck2 = smoothstep(0.08, 0.02, length(q.sub(vec2(-0.34, 0.19)))).mul(0.085);
+      dustFactor = float(1.0).add(mottle.mul(pointness)).sub(dSpeck1.add(dSpeck2).mul(pointness));
+    }
 
     // ---- 5. Subtle Organic Bulb Twinkle (scintillation / filament shimmer) ----
     const tw = select(
@@ -312,31 +315,27 @@ export function createBokeh(lights, u, { snow = false, baseTex = null } = {}) {
       smoothstep(0.82, 0.0, r1).mul(smoothstep(0.95, 3.6, iC.w)).mul(snow ? 0.0 : 0.65),
     );
 
-    // ---- 7. Soft Out-of-Focus Foreground Occlusion (9-tap circular optical kernel) ----
+    // ---- 7. Soft Out-of-Focus Foreground Occlusion (5-tap diagonal on desktop, 1-tap on mobile) ----
     let occVis = float(1.0);
     if (baseTex) {
-      // Sample around screenUV at the occluder's own optical CoC radius so out-of-focus foreground
-      // silhouettes (passer-by, dark tree body) clip background bokeh softly with ZERO straight creases!
       const cDepth = decodeDepth(texture(baseTex, screenUV).a);
-      const occCoc = thinLensCoC(cDepth, u.focusDist);
-      const tapR = vec2(occCoc.mul(u.coc).mul(0.85).div(u.aspect), occCoc.mul(u.coc).mul(0.85));
-
-      const visAt = (uvOff) => {
-        const d = decodeDepth(texture(baseTex, clamp(screenUV.add(uvOff), vec2(0.001), vec2(0.999))).a);
-        return float(1.0).sub(smoothstep(1.1, 3.2, vDepth.sub(d)));
-      };
-      const v0 = visAt(vec2(0.0, 0.0));
-      const v1 = visAt(vec2(tapR.x, 0.0));
-      const v2 = visAt(vec2(tapR.x.negate(), 0.0));
-      const v3 = visAt(vec2(0.0, tapR.y));
-      const v4 = visAt(vec2(0.0, tapR.y.negate()));
-      const dxy = tapR.mul(0.7071);
-      const v5 = visAt(vec2(dxy.x, dxy.y));
-      const v6 = visAt(vec2(dxy.x.negate(), dxy.y));
-      const v7 = visAt(vec2(dxy.x, dxy.y.negate()));
-      const v8 = visAt(vec2(dxy.x.negate(), dxy.y.negate()));
-      const avgVis = v0.mul(0.20).add(v1.add(v2).add(v3).add(v4).add(v5).add(v6).add(v7).add(v8).mul(0.10));
-      occVis = avgVis.mul(0.84).add(0.16);
+      const v0 = float(1.0).sub(smoothstep(1.1, 3.2, vDepth.sub(cDepth)));
+      if (isMobile) {
+        occVis = v0.mul(0.84).add(0.16);
+      } else {
+        const occCoc = thinLensCoC(cDepth, u.focusDist);
+        const dxy = vec2(occCoc.mul(u.coc).mul(0.65).div(u.aspect), occCoc.mul(u.coc).mul(0.65));
+        const visAt = (uvOff) => {
+          const d = decodeDepth(texture(baseTex, clamp(screenUV.add(uvOff), vec2(0.001), vec2(0.999))).a);
+          return float(1.0).sub(smoothstep(1.1, 3.2, vDepth.sub(d)));
+        };
+        const v1 = visAt(vec2(dxy.x, dxy.y));
+        const v2 = visAt(vec2(dxy.x.negate(), dxy.y));
+        const v3 = visAt(vec2(dxy.x, dxy.y.negate()));
+        const v4 = visAt(vec2(dxy.x.negate(), dxy.y.negate()));
+        const avgVis = v0.mul(0.28).add(v1.add(v2).add(v3).add(v4).mul(0.18));
+        occVis = avgVis.mul(0.84).add(0.16);
+      }
     }
 
     const energy = iC.w.mul(u.gain).mul(snow ? 1.0 : tw).mul(areaBoost).mul(cornerDim).mul(hotCore).mul(occVis);

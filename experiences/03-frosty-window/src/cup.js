@@ -64,13 +64,13 @@ export async function createCup({ layout, scene, camera, renderer, isMobile, fra
   mugRoot.rotation.y = handleYaw;
   group.add(mugRoot);
 
-  const ceramicMat = createCeramicMaterial();
-  const bodyGeo = createMugBodyGeometry(isMobile ? 64 : 92);
+  const ceramicMat = createCeramicMaterial(isMobile);
+  const bodyGeo = createMugBodyGeometry(isMobile ? 44 : 84);
   const bodyMesh = new THREE.Mesh(bodyGeo, ceramicMat);
   bodyMesh.name = 'mug-body';
   mugRoot.add(bodyMesh);
 
-  const handleGeo = createMugHandleGeometry(isMobile ? 28 : 44, isMobile ? 14 : 20);
+  const handleGeo = createMugHandleGeometry(isMobile ? 22 : 40, isMobile ? 12 : 18);
   const handleMesh = new THREE.Mesh(handleGeo, ceramicMat);
   handleMesh.name = 'mug-handle';
   mugRoot.add(handleMesh);
@@ -87,8 +87,8 @@ export async function createCup({ layout, scene, camera, renderer, isMobile, fra
   }
 
   // ---- 3. Hot Chocolate Liquid Surface with Upward Capillary Meniscus & Swirling Foam ----
-  const cocoaGeo = createCocoaSurfaceGeometry(isMobile ? 44 : 68, isMobile ? 14 : 22);
-  const cocoaMat = createCocoaMaterial(uTime);
+  const cocoaGeo = createCocoaSurfaceGeometry(isMobile ? 32 : 56, isMobile ? 10 : 18);
+  const cocoaMat = createCocoaMaterial(uTime, isMobile);
   const cocoaMesh = new THREE.Mesh(cocoaGeo, cocoaMat);
   cocoaMesh.name = 'cocoa-surface';
   mugRoot.add(cocoaMesh);
@@ -96,7 +96,7 @@ export async function createCup({ layout, scene, camera, renderer, isMobile, fra
   // ---- 4. Soft Partially-Melted Mini Marshmallows Floating in the Hot Chocolate ----
   // Naturally clumped via liquid surface tension (Cheerios effect): cozy cluster of 3 + 2 strays,
   // varied cut-cylinder orientations (on side, tilted, partially slumped into the warm cocoa)
-  const marshMat = createMarshmallowMaterial();
+  const marshMat = createMarshmallowMaterial(isMobile);
   const marshSpecs = [
     // Cozy central-left trio huddled together by surface tension
     { x: -0.0075, z: 0.0065, yOff: 0.00035, rx: 0.22, ry: 0.65, rz: -0.28, s: 1.06, phase: 0.4 },
