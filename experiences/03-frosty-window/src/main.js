@@ -160,8 +160,8 @@ const comp = new THREE.Scene();
   street.setDynamicMesh(dynBokeh);
   comp.add(dynBokeh);
   comp.add(createBokeh(
-    snowLights(isMobile ? 65 : 120),
-    { ...bu, gain: uniform(0.72) },
+    snowLights(isMobile ? 45 : 75),
+    { ...bu, gain: uniform(0.62) },
     { snow: true, baseTex: baseRT.texture },
   ));
 }
@@ -386,7 +386,7 @@ addEventListener('resize', () => {
 // Pre-roll: sweeping fern frost grows from the cold sash edges before frame 0
 // ---------------------------------------------------------------------------
 const tPre0 = performance.now();
-const defaultPre = FULL ? (isMobile ? 2400 : 3300) : (isMobile ? 2000 : 2800);
+const defaultPre = FULL ? (isMobile ? 1500 : 2040) : (isMobile ? 2000 : 2800);
 const PRE = +(q.get('pre') ?? defaultPre);
 for (let k = 0; k < PRE; k += 60) {
   frost.step(Math.min(60, PRE - k));

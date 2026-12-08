@@ -88,11 +88,22 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const edgeT = float(Hi.sub(1).sub(y));
     const edge = min(min(edgeL, edgeR), min(edgeB, edgeT));
 
-    // Thin cold-putty rime rim + organic spaced nucleation clusters so sweeping fans radiate at varied angles
+    // Thin cold-putty rime rim + organic spaced nucleation clusters so sweeping fans radiate at varied angles.
+    // In full mode, break up the continuous edge rim into organic corner/pocket clusters so the edges
+    // never look like a uniform sawtooth row of short white teeth!
     const sc = ux.mul(42.0).add(uy.mul(56.0));
     const wave = sin(sc.add(u.seed)).mul(0.5).add(0.5)
       .mul(sin(sc.mul(2.13).sub(1.1)).mul(0.45).add(0.55));
-    const thinRim = edge.lessThan(wave.mul(2.4).add(1.0).mul(u.edgeSeeds));
+    const barMid = u.barU0.add(u.barU1).mul(0.5);
+    const edgeClusterWave = sin(ux.mul(11.5).add(uy.mul(9.2)).add(u.seed)).mul(0.5).add(0.5)
+      .mul(cos(ux.mul(5.3).sub(uy.mul(14.1)).add(0.8)).mul(0.45).add(0.55));
+    const nearAnyCorner = smoothstep(0.24, 0.0, length(vec2(ux, uy)))
+      .max(smoothstep(0.20, 0.0, length(vec2(ux.sub(barMid), uy))))
+      .max(smoothstep(0.20, 0.0, length(vec2(ux, float(1.0).sub(uy)))))
+      .max(smoothstep(0.18, 0.0, length(vec2(ux.sub(barMid), float(1.0).sub(uy)))));
+    const fullEdgeGate = smoothstep(0.26, 0.62, edgeClusterWave.add(nearAnyCorner.mul(0.65)));
+    const rimScale = mix(float(1.0), fullEdgeGate.mul(0.85), u.fullMode);
+    const thinRim = edge.lessThan(wave.mul(2.4).add(1.0).mul(u.edgeSeeds).mul(rimScale));
 
     const seedStep = float(Math.max(18, Math.round(W * 0.018)));
     const ex = float(x).div(seedStep);
@@ -100,74 +111,37 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const cx = floor(ex), cy = floor(ey);
     const rx = h21(vec2(cx, float(1.7)).add(u.seed));
     const ry = h21(vec2(float(3.3), cy).add(u.seed));
+    const seedThresh = mix(float(0.16), float(0.46), u.fullMode);
     const botSeed = edgeB.lessThan(float(3.0).add(rx.mul(4.5)))
       .and(abs(fract(ex).sub(rx.mul(0.6).add(0.2))).mul(seedStep).lessThan(2.5))
-      .and(rx.greaterThan(0.16));
+      .and(rx.greaterThan(seedThresh.sub(nearAnyCorner.mul(0.28))));
     const leftSeed = edgeL.lessThan(float(3.0).add(ry.mul(4.5)))
       .and(abs(fract(ey).sub(ry.mul(0.6).add(0.2))).mul(seedStep).lessThan(2.5))
-      .and(ry.greaterThan(0.16));
+      .and(ry.greaterThan(seedThresh.sub(nearAnyCorner.mul(0.28))));
     const rightSeed = edgeR.lessThan(float(3.0).add(ry.mul(4.2)))
       .and(abs(fract(ey).sub(ry.mul(0.6).add(0.2))).mul(seedStep).lessThan(2.4))
-      .and(ry.greaterThan(0.22));
+      .and(ry.greaterThan(mix(float(0.22), float(0.52), u.fullMode)));
     const topSeed = edgeT.lessThan(float(2.4).add(rx.mul(3.5)))
       .and(abs(fract(ex).sub(rx.mul(0.6).add(0.2))).mul(seedStep).lessThan(2.2))
-      .and(rx.greaterThan(0.26));
+      .and(rx.greaterThan(mix(float(0.26), float(0.58), u.fullMode).sub(nearAnyCorner.mul(0.25))));
 
     // Subtle edge-hugging secondary crystal stars very close to the cold sash/muntin
     const dustScale = float(Math.max(54, Math.round(W * 0.048)));
     const sp = vec2(float(x), float(y)).div(dustScale);
     const sc2 = floor(sp);
     const sfp = sc2.add(h22(sc2.add(u.seed.mul(5.7))).mul(0.76).add(0.12));
-    const barMid = u.barU0.add(u.barU1).mul(0.5);
     const dToEdge = min(min(ux, uy), min(float(1).sub(uy).mul(1.5), abs(ux.sub(barMid)).mul(1.4)));
     const edgeZone = smoothstep(0.12, 0.025, dToEdge);
     const isDust = length(sfp.sub(sp)).mul(dustScale).lessThan(2.2)
       .and(h21(sc2.add(u.seed.mul(9.1))).lessThan(u.interiorSeeds.mul(edgeZone)));
 
-    // Full pane: natural, multi-scale, irregular nucleation (NO uniform polka-dot lattice!)
-    // 1. Domain-warped hero nuclei with irregular clustering so giant sweeping ferns of very
-    //    different sizes bloom across the pane and interlock organically with the edge plumes!
-    const macroStep = float(Math.max(88, Math.round(W * 0.104)));
-    const mWarp = vec2(
-      sin(uy.mul(6.8).add(ux.mul(2.3)).add(u.seed)).mul(0.45),
-      cos(ux.mul(5.7).sub(uy.mul(2.1)).add(u.seed.mul(1.3))).mul(0.45),
-    );
-    const mp = vec2(float(x), float(y)).div(macroStep).add(mWarp);
-    const mc = floor(mp);
-    const mRnd = h21(mc.add(u.seed.mul(4.7)));
-    const mPt1 = mc.add(h22(mc.add(u.seed.mul(2.3))).mul(0.84).add(0.08));
-    // Asymmetric companion cluster nucleus for dramatic large-next-to-small fern pairings
-    const mOff = h22(mc.add(u.seed.mul(7.9))).sub(0.5).mul(0.52);
-    const mPt2 = mPt1.add(mOff);
-    // Slightly denser nucleation toward the colder lower half & corners, airier near upper center
-    const lowerBias = smoothstep(0.95, 0.08, uy).mul(0.20);
-    const isHero1 = length(mPt1.sub(mp)).mul(macroStep).lessThan(2.8).and(mRnd.lessThan(float(0.50).add(lowerBias)));
-    const isHero2 = length(mPt2.sub(mp)).mul(macroStep).lessThan(2.2).and(mRnd.lessThan(float(0.22).add(lowerBias.mul(0.5))));
-
-    // 2. Two gentle, broken curved glass-wipe / micro-scratch arcs with sparse irregular seed pockets
-    //    (lower density than before so they read as organic sweeping fans, never a dense slash!)
-    const vArc1 = vec2(ux.sub(0.10), uy.sub(-0.08)).mul(vec2(1.0, 0.84));
-    const dArc1 = abs(length(vArc1).sub(0.56));
-    const angArc1 = atan(vArc1.y, vArc1.x).mul(5.2);
-    const sArc1 = floor(angArc1);
-    const rArc1 = h21(vec2(sArc1, float(11.3)).add(u.seed));
-    const isScratch1 = dArc1.lessThan(0.0036)
-      .and(abs(fract(angArc1).sub(rArc1.mul(0.6).add(0.2))).lessThan(0.075))
-      .and(rArc1.lessThan(0.42));
-
-    const vArc2 = vec2(ux.sub(0.58), uy.sub(1.08)).mul(vec2(0.92, 1.0));
-    const dArc2 = abs(length(vArc2).sub(0.62));
-    const angArc2 = atan(vArc2.y, vArc2.x).mul(4.8);
-    const sArc2 = floor(angArc2);
-    const rArc2 = h21(vec2(sArc2, float(23.7)).add(u.seed));
-    const isScratch2 = dArc2.lessThan(0.0036)
-      .and(abs(fract(angArc2).sub(rArc2.mul(0.6).add(0.2))).lessThan(0.075))
-      .and(rArc2.lessThan(0.38));
-
-    const isFull = u.fullMode.greaterThan(0.5).and(isHero1.or(isHero2).or(isScratch1).or(isScratch2));
+    // Full pane: NO floating interior sticker nuclei — all crystal fronds grow organically from the
+    // cold frame edges, corners, and muntin and feather out into the thin frozen-condensation veil!
+    const isFull = u.fullMode.greaterThan(99.0);
     const isCenter = length(vec2(float(x).sub(W / 2), float(y).sub(H / 2))).lessThan(4.0).and(u.centerSeed.greaterThan(0.5));
 
-    const isBar = ux.greaterThan(u.barU0).and(ux.lessThan(u.barU1));
+    const isBar = ux.greaterThan(u.barU0).and(ux.lessThan(u.barU1))
+      .and(mix(float(1.0), smoothstep(0.22, 0.58, sin(uy.mul(13.0).add(u.seed)).mul(0.5).add(0.5).add(nearAnyCorner.mul(0.6))), u.fullMode).greaterThan(0.35));
     const isEdge = thinRim.or(botSeed).or(leftSeed).or(rightSeed).or(topSeed);
     const phi = select(isEdge.or(isDust).or(isCenter).or(isBar).or(isFull), float(1), float(0));
     bufA.element(instanceIndex).assign(vec4(phi, 0, 0, 0));
@@ -175,24 +149,25 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     meta.element(instanceIndex).assign(vec4(0, 0, 0, ang));
 
     // Continuous frozen-condensation / hoarfrost veil field (100% coverage in full mode, 0 in edge mode):
-    // Thick snowy hoarfrost accumulation along cold bottom rail, sash edges & bottom corners,
-    // swirling into thinner translucent frosty condensation clouds across the upper-middle pane.
-    const vBot = smoothstep(0.48, 0.0, uy).mul(0.46).add(smoothstep(0.14, 0.0, uy).mul(0.26));
-    const vLeft = smoothstep(0.30, 0.0, ux).mul(0.28).add(smoothstep(0.08, 0.0, ux).mul(0.18));
-    const vTop = smoothstep(0.78, 1.0, uy).mul(0.20);
-    const vBar = smoothstep(0.15, 0.0, abs(ux.sub(barMid))).mul(0.32);
-    const vCornerBL = smoothstep(0.55, 0.0, length(vec2(ux, uy))).mul(0.30);
-    const vEdgeCold = max(max(vBot, vLeft), max(vTop, vBar)).add(vCornerBL);
+    // Thin, luminous, finely frosted condensation across the center pane so lights glow softly
+    // through it, thickening organically toward the cold bottom rail, sash edges, muntin & corners.
+    const vBot = smoothstep(0.50, 0.0, uy).mul(0.42).add(smoothstep(0.15, 0.0, uy).mul(0.30));
+    const vLeft = smoothstep(0.28, 0.0, ux).mul(0.24).add(smoothstep(0.08, 0.0, ux).mul(0.18));
+    const vTop = smoothstep(0.78, 1.0, uy).mul(0.16);
+    const vBar = smoothstep(0.13, 0.0, abs(ux.sub(barMid))).mul(0.24);
+    const vCornerBL = smoothstep(0.54, 0.0, length(vec2(ux, uy))).mul(0.30);
+    const vCornerBR = smoothstep(0.44, 0.0, length(vec2(ux.sub(barMid).mul(1.2), uy))).mul(0.22);
+    const vEdgeCold = max(max(vBot, vLeft), max(vTop, vBar)).add(vCornerBL).add(vCornerBR);
 
-    const wux = ux.add(sin(uy.mul(5.1).add(u.seed)).mul(0.065));
-    const wuy = uy.add(cos(ux.mul(4.3).sub(u.seed)).mul(0.065));
-    const cloud1 = sin(wux.mul(5.8).add(wuy.mul(3.3)).add(0.6)).mul(0.5).add(0.5);
-    const cloud2 = cos(wux.mul(10.4).sub(wuy.mul(7.1)).add(1.9)).mul(0.5).add(0.5);
-    const cloud3 = sin(wux.mul(21.0).add(wuy.mul(14.5)).sub(0.4)).mul(0.5).add(0.5);
-    const streak = sin(ux.mul(29.0).add(sin(uy.mul(4.5)).mul(2.1)).add(u.seed)).mul(0.5).add(0.5);
-    const vCloud = cloud1.mul(0.44).add(cloud2.mul(0.28)).add(cloud3.mul(0.15)).add(streak.mul(0.13));
+    const wux = ux.add(sin(uy.mul(4.6).add(u.seed)).mul(0.075));
+    const wuy = uy.add(cos(ux.mul(3.9).sub(u.seed)).mul(0.075));
+    const cloud1 = sin(wux.mul(4.8).add(wuy.mul(2.9)).add(0.6)).mul(0.5).add(0.5);
+    const cloud2 = cos(wux.mul(9.2).sub(wuy.mul(6.4)).add(1.9)).mul(0.5).add(0.5);
+    const cloud3 = sin(wux.mul(18.5).add(wuy.mul(13.2)).sub(0.4)).mul(0.5).add(0.5);
+    const streak = sin(ux.mul(24.0).add(sin(uy.mul(4.2)).mul(2.3)).add(u.seed)).mul(0.5).add(0.5);
+    const vCloud = cloud1.mul(0.46).add(cloud2.mul(0.26).add(cloud3.mul(0.15)).add(streak.mul(0.13)));
 
-    const veilBase = clamp(float(0.22).add(vCloud.mul(0.48)).add(vEdgeCold), 0.26, 1.0);
+    const veilBase = clamp(float(0.16).add(vCloud.mul(0.34)).add(vEdgeCold), 0.20, 1.0);
     const veilInit = select(u.fullMode.greaterThan(0.5), veilBase, float(0.0));
     veilArr.element(instanceIndex).assign(vec2(veilInit, veilBase));
   })().compute(N);
@@ -260,15 +235,27 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
       .sub(pocket.mul(u.teqGrad).mul(1.05))
       .add(draft);
 
-    // Full pane: entire glass is below freezing (no warm empty center pocket!), with gentle
-    // edge/bottom coldness and bold multi-scale thermal drafts for dramatic frond size variety.
-    const coldFull = max(max(nearBot.mul(0.55), nearLeft.mul(0.42)), max(nearBar.mul(0.48), nearTop.mul(0.28)))
-      .add(cornerBL.mul(0.32));
-    const draftFull = sin(uvx.mul(5.2).add(uvy.mul(3.4)).add(0.5)).mul(0.11)
-      .add(cos(uvx.mul(3.7).sub(uvy.mul(7.1))).mul(0.085))
-      .add(sin(uvx.mul(11.4).sub(uvy.mul(8.6))).mul(0.045));
+    // Full pane: delicate asymmetric lacy dendrites blooming from cold corners & irregular frame
+    // cold-spots, tapering smoothly into the warm-tinted center of BOTH main and right panes so
+    // the thin frozen-condensation veil owns the middle of the glass!
+    const nearLeftF = smoothstep(0.36, 0.0, uvx).mul(0.78);
+    const nearBotF = smoothstep(0.45, 0.0, uvy).mul(0.84);
+    const nearTopF = smoothstep(0.76, 1.0, uvy).mul(0.50);
+    const nearBarF = smoothstep(0.25, 0.0, abs(uvx.sub(barMid))).mul(0.76);
+    const cornerBLF = smoothstep(0.66, 0.0, length(vec2(uvx.mul(1.00), uvy.mul(1.06)))).mul(0.70);
+    const cornerTLF = smoothstep(0.54, 0.0, length(vec2(uvx.mul(1.08), float(1.0).sub(uvy).mul(1.08)))).mul(0.56);
+    const cornerBRF = smoothstep(0.54, 0.0, length(vec2(uvx.sub(barMid).mul(1.20), uvy.mul(1.08)))).mul(0.56);
+    const coldFull = max(max(nearBotF, nearLeftF), max(nearBarF, nearTopF))
+      .add(cornerBLF).add(cornerTLF).add(cornerBRF);
+    const pVecMain = vec2(uvx.sub(0.35).mul(2.10), uvy.sub(0.56).mul(2.10));
+    const pVecSide = vec2(uvx.sub(0.88).mul(2.65), uvy.sub(0.54).mul(2.15));
+    const pocketFull = max(exp(dot(pVecMain, pVecMain).negate()), exp(dot(pVecSide, pVecSide).negate()));
+    const draftFull = sin(uvx.mul(6.8).add(uvy.mul(4.2)).add(0.5)).mul(0.135)
+      .add(cos(uvx.mul(4.5).sub(uvy.mul(8.6))).mul(0.098))
+      .add(sin(uvx.mul(14.2).sub(uvy.mul(10.8))).mul(0.050));
     const dryFull = u.teqDry
-      .add(u.teqGrad.mul(coldFull.sub(0.18)))
+      .add(u.teqGrad.mul(coldFull.sub(0.34)))
+      .sub(pocketFull.mul(u.teqGrad).mul(1.32))
       .add(draftFull);
 
     const dry = mix(dryEdge, dryFull, u.fullMode);

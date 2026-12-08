@@ -28,12 +28,11 @@ function makeStreetMat(rgbNode, { depthWrite = true } = {}) {
   return m;
 }
 
-// Warm vintage streetlamp lanterns: [x, y, z, intensity] — well-spaced for calm chiaroscuro
+// Warm vintage streetlamp lanterns: [x, y, z, intensity] — 3 calm hierarchical anchors with generous dark space
 const LAMPS = [
-  [-8.0, 1.25, -8.2, 1.15],
-  [0.65, 1.05, -9.2, 1.05],
-  [-13.4, 1.12, -17.5, 0.80],
-  [-7.5, 1.05, -24.5, 0.60],
+  [-7.8, 1.18, -8.4, 1.15],
+  [0.65, 1.05, -9.2, 1.02],
+  [-13.0, 1.08, -18.2, 0.70],
 ];
 
 // Deep, physically rich linear spectral chromaticities (rich amber/gold/ruby/emerald at medium exposure;
@@ -45,11 +44,10 @@ const WARM_BULBS = [
   [1.0, 0.31, 0.03], // rich candle honey-amber
 ];
 const JEWEL_BULBS = [
-  [1.0, 0.025, 0.012], // deep festive ruby crimson
-  [1.0, 0.032, 0.016], // warm ruby red (weighted 2x for classic Christmas warmth)
-  [0.024, 0.80, 0.16], // rich pine emerald green
-  [1.0, 0.36, 0.03],   // glowing tangerine amber
-  [0.12, 0.42, 1.0],   // luminous cobalt-sapphire accent
+  [1.0, 0.028, 0.012], // deep festive ruby crimson
+  [1.0, 0.040, 0.016], // warm ruby red
+  [1.0, 0.34, 0.03],   // glowing honey-tangerine amber
+  [0.03, 0.68, 0.16],  // restrained pine emerald green
 ];
 
 export function createStreet({ seed = 23 } = {}) {
@@ -57,12 +55,10 @@ export function createStreet({ seed = 23 } = {}) {
   const base = new THREE.Scene();
   const lights = [];
 
-  // Slow-drifting distant car ruby tail lights & far headlights
+  // Single quiet distant passing car with soft ruby taillights (subtle motion, never dominating)
   const dynamicLights = [
-    { p: [-12.0, GROUND_Y + 0.72, -14.2], c: [1.0, 0.016, 0.008], i: 2.2, r: 0.055, tw: -1 },
-    { p: [-10.7, GROUND_Y + 0.72, -14.2], c: [1.0, 0.016, 0.008], i: 2.2, r: 0.055, tw: -1 },
-    { p: [-18.0, GROUND_Y + 0.68, -24.0], c: [1.0, 0.66, 0.28], i: 1.9, r: 0.065, tw: -1 },
-    { p: [-16.6, GROUND_Y + 0.68, -24.0], c: [1.0, 0.66, 0.28], i: 1.9, r: 0.065, tw: -1 },
+    { p: [-12.0, GROUND_Y + 0.70, -19.2], c: [1.0, 0.020, 0.010], i: 0.78, r: 0.034, tw: -1 },
+    { p: [-10.8, GROUND_Y + 0.70, -19.2], c: [1.0, 0.020, 0.010], i: 0.78, r: 0.034, tw: -1 },
   ];
 
   const uT = uniform(0);
@@ -107,16 +103,16 @@ export function createStreet({ seed = 23 } = {}) {
     const tracks = smoothstep(0.42, 0.0, abs(abs(p.x.add(6.5)).sub(1.9)).sub(0.32)).mul(smoothstep(-4, -10, p.z)).mul(0.50);
     const cobble = hash(floor(p.xz.mul(3.0))).mul(0.28).add(0.72);
     const snow = vec3(0.16, 0.21, 0.34).mul(float(1).sub(tracks)).mul(cobble);
-    // Warm golden reflection pools on snow/wet cobbles beneath the market stalls & tree
-    const shopBounce = vec3(0.068, 0.028, 0.007)
+    // Restrained warm reflection pools on snow/wet cobbles so the dark night street stays deep & quiet
+    const shopBounce = vec3(0.014, 0.006, 0.0018)
       .mul(smoothstep(-7.5, -15.5, p.z))
       .mul(smoothstep(-26.0, -17.0, p.z))
       .mul(float(0.45).add(sin(p.x.mul(0.55).add(1.0)).mul(0.55)));
-    // Subtle specular reflection puddles of the warm lights on damp cobblestone tracks
-    const puddle = smoothstep(0.55, 0.92, sin(p.x.mul(1.7).add(sin(p.z.mul(0.9)).mul(1.2))).mul(0.5).add(0.5))
-      .mul(smoothstep(-4.5, -11.5, p.z))
-      .mul(smoothstep(-19.0, -11.5, p.z));
-    const cobbleSpec = vec3(0.105, 0.048, 0.012).mul(puddle);
+    // Subtle damp cobblestone glint beneath the streetlamps
+    const puddle = smoothstep(0.66, 0.95, sin(p.x.mul(1.7).add(sin(p.z.mul(0.9)).mul(1.2))).mul(0.5).add(0.5))
+      .mul(smoothstep(-5.0, -11.5, p.z))
+      .mul(smoothstep(-18.5, -11.5, p.z));
+    const cobbleSpec = vec3(0.018, 0.008, 0.002).mul(puddle);
     const groundM = makeStreetMat(lit(snow, vec3(0, 1, 0), shopBounce.add(cobbleSpec)));
 
     const g = new THREE.Mesh(new THREE.PlaneGeometry(160, 95), groundM);
@@ -173,11 +169,11 @@ export function createStreet({ seed = 23 } = {}) {
       for (let c = 0; c < cols; c++) {
         const wx = x + (c + 0.5) * (w / cols) + (r() - 0.5) * 0.14;
         const wy = GROUND_Y + 1.55 + f * floorStep;
-        const shop = f === 0 && r() < 0.26;
-        const on = r() < 0.20;
-        const ww = shop ? (w / cols) * 0.78 : (0.68 + r() * 0.30);
-        const wh = shop ? 1.65 : (1.05 + r() * 0.36);
-        const level = shop ? (0.48 + r() * 0.48) : (0.28 + r() * 0.52);
+        const shop = f === 0 && r() < 0.06;
+        const on = r() < 0.05;
+        const ww = shop ? (w / cols) * 0.74 : (0.66 + r() * 0.28);
+        const wh = shop ? 1.55 : (1.02 + r() * 0.34);
+        const level = shop ? (0.42 + r() * 0.36) : (0.28 + r() * 0.42);
         const mesh = new THREE.Mesh(
           new THREE.PlaneGeometry(ww, wh),
           on || shop ? winMat(r(), level, r() < 0.65 ? 1 : 0, shop || r() < 0.45) : darkWin,
@@ -185,53 +181,36 @@ export function createStreet({ seed = 23 } = {}) {
         mesh.position.set(wx, wy, z + 0.04);
         base.add(mesh);
 
-        // Occasional warm pendant / advent star inside glowing shopfronts & cozy windows
-        if (shop && r() < 0.42) {
-          const nShop = 1 + Math.floor(r() * 2);
-          for (let s = 0; s < nShop; s++) {
-            lights.push({
-              p: [wx + (r() - 0.5) * ww * 0.65, wy + (r() - 0.35) * 0.55, z + 0.14],
-              c: pickWarm(),
-              i: bulbEnergy(0.55),
-              r: 0.020 + r() * 0.020,
-              tw: r() < 0.25 ? r() : -1,
-            });
-          }
-        } else if (on && r() < 0.32) {
+        // Very rare single warm pendant / candle inside a lit window
+        if (shop && r() < 0.22) {
           lights.push({
-            p: [wx + (r() - 0.5) * 0.20, wy - 0.06 + r() * 0.20, z + 0.12],
+            p: [wx + (r() - 0.5) * ww * 0.50, wy + (r() - 0.35) * 0.45, z + 0.14],
             c: pickWarm(),
-            i: bulbEnergy(0.62),
-            r: 0.016,
-            tw: r() < 0.3 ? r() : -1,
-          });
-        }
-      }
-    }
-
-    // Restrained drooping fairy-light swags on select eaves
-    if (r() < 0.24) {
-      const swags = 1;
-      const swagW = (w - 0.6) / swags;
-      const eaveY = GROUND_Y + h - 0.18;
-      for (let sw = 0; sw < swags; sw++) {
-        const sx0 = x + 0.3 + sw * swagW;
-        const n = 4 + Math.floor(r() * 3);
-        for (let k = 0; k < n; k++) {
-          if (r() < 0.22) continue; // natural dark gaps
-          const t = (k + 0.3 + r() * 0.4) / n;
-          const sag = Math.sin(t * Math.PI) * (0.28 + r() * 0.12);
-          lights.push({
-            p: [sx0 + t * swagW, eaveY - sag + (r() - 0.5) * 0.06, z + 0.20 + (r() - 0.5) * 0.08],
-            c: r() < 0.88 ? pickWarm() : pickJewel(),
-            i: bulbEnergy(0.50),
-            r: 0.008,
-            tw: r() < 0.45 ? r() : -1,
+            i: bulbEnergy(0.46),
+            r: 0.020 + r() * 0.016,
+            tw: r() < 0.25 ? r() : -1,
           });
         }
       }
     }
     x += w + 0.28;
+  }
+
+  // Curated warm, cozy lit distant windows (clear architectural storytelling in the dark street!)
+  {
+    const curatedWindows = [
+      { pos: [-11.8, GROUND_Y + 4.35, -17.6], w: 0.95, h: 1.38, warmth: 0.35, level: 0.68 },
+      { pos: [-9.8,  GROUND_Y + 1.55, -17.6], w: 1.35, h: 1.45, warmth: 0.24, level: 0.60 },
+      { pos: [1.6,   GROUND_Y + 4.10, -17.4], w: 0.90, h: 1.32, warmth: 0.52, level: 0.56 },
+    ];
+    for (const cw of curatedWindows) {
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(cw.w, cw.h),
+        winMat(cw.warmth, cw.level, 1, true),
+      );
+      m.position.set(...cw.pos);
+      base.add(m);
+    }
   }
 
   // ---- 4. Vintage Streetlamp Lanterns (voluptuous creamy golden orbs with warm core, never blown out!) ----
@@ -276,9 +255,10 @@ export function createStreet({ seed = 23 } = {}) {
       const tipFactor = 0.74 + r() * 0.30;
       const rad = outerR * tipFactor;
 
-      const useJewel = multiColor && r() < 0.28;
+      const useJewel = multiColor && r() < 0.18;
       const c = useJewel ? pickJewel() : pickWarm();
-      const intensity = bulbEnergy(0.62) * (0.40 + 0.78 * Math.pow(Math.max(0, tipFactor - 0.68) / 0.36, 1.15));
+      const jewelAtten = useJewel ? 0.80 : 1.0;
+      const intensity = bulbEnergy(0.58) * jewelAtten * (0.40 + 0.78 * Math.pow(Math.max(0, tipFactor - 0.68) / 0.36, 1.15));
 
       lights.push({
         p: [tx + Math.sin(ang) * rad, y, tz + Math.cos(ang) * rad],
@@ -294,95 +274,51 @@ export function createStreet({ seed = 23 } = {}) {
     lights.push({ p: [tx, topY, tz + 0.06], c: [1.0, 0.64, 0.20], i: 1.85, r: 0.042, tw: -1, keep: true });
   };
 
-  // Hero Christmas tree right-of-center (restrained warm gold + rich ruby/emerald jewel ornaments)
-  addChristmasTree(-3.2, -11.4, 5.1, 1.78, 44, true);
-  // Subtle distant warm-gold tree far left (keeps the left mid-ground open and calm!)
-  addChristmasTree(-13.2, -19.2, 3.8, 1.25, 16, false);
+  // Single hero Christmas tree right-of-center with sparse jewel-like bulbs & generous dark pine gaps
+  addChristmasTree(-3.2, -11.4, 5.1, 1.78, 20, true);
 
-  // ---- 6. Restrained Diagonal Perspective Catenary String Lights (varied depth & scale!) ----
+  // ---- 6. One Short Graceful String of Warm Incandescent Lights Across the Night Sky ----
   const catenaries = [
-    // Close outdoor eave warm fairy strand (z = -1.5..-4.2m -> noticeably smaller, crisper discs!)
-    { a: [-0.35, 0.78, -1.55], b: [-4.1, 1.48, -4.6], n: 7, warmRatio: 1.0, sag: 0.34, gain: 0.68 },
-    // Mid-street graceful diagonal garland sweeping high across the night sky
-    { a: [0.8, 2.15, -5.8], b: [-9.8, 2.70, -13.5], n: 9, warmRatio: 0.86, sag: 1.15, gain: 0.76 },
-    // Far receding lower avenue line
-    { a: [-2.2, 0.05, -14.0], b: [-11.8, 0.55, -19.5], n: 7, warmRatio: 0.90, sag: 0.50, gain: 0.56 },
+    { a: [-0.8, 1.75, -6.0], b: [-7.6, 2.30, -11.4], n: 7, warmRatio: 1.0, sag: 0.96, gain: 0.68 },
   ];
 
   for (const cat of catenaries) {
     for (let k = 1; k < cat.n; k++) {
-      if (r() < 0.18) continue; // natural dark gaps
-      const t = (k + (r() - 0.5) * 0.42) / cat.n;
+      if (r() < 0.16) continue; // natural dark gaps
+      const t = (k + (r() - 0.5) * 0.36) / cat.n;
       const sag = Math.sin(t * Math.PI) * cat.sag;
       const isWarm = r() < cat.warmRatio;
       const c = isWarm ? pickWarm() : pickJewel();
-      const bx = cat.a[0] + (cat.b[0] - cat.a[0]) * t + (r() - 0.5) * 0.22;
-      const by = cat.a[1] + (cat.b[1] - cat.a[1]) * t - sag + (r() - 0.5) * 0.16;
-      const bz = cat.a[2] + (cat.b[2] - cat.a[2]) * t + (r() - 0.5) * 0.18;
+      const bx = cat.a[0] + (cat.b[0] - cat.a[0]) * t + (r() - 0.5) * 0.20;
+      const by = cat.a[1] + (cat.b[1] - cat.a[1]) * t - sag + (r() - 0.5) * 0.14;
+      const bz = cat.a[2] + (cat.b[2] - cat.a[2]) * t + (r() - 0.5) * 0.16;
 
       lights.push({
         p: [bx, by, bz],
         c,
-        i: bulbEnergy(0.62) * cat.gain,
+        i: bulbEnergy(0.64) * cat.gain,
         r: 0.007,
         tw: r() < 0.45 ? r() : -1,
       });
     }
   }
 
-  // ---- 7. Subtle Warm Christmas Market Chalets (deep cozy amber pools, never blown-out slabs!) ----
-  {
-    const mkStallMat = (seedOff) => {
-      const q = uv();
-      const edgeVig = smoothstep(0.0, 0.26, q.x).mul(smoothstep(1.0, 0.74, q.x))
-        .mul(smoothstep(0.0, 0.30, q.y)).mul(smoothstep(1.0, 0.68, q.y));
-      const post = smoothstep(0.05, 0.015, abs(q.x.sub(0.34))).max(smoothstep(0.05, 0.015, abs(q.x.sub(0.68))));
-      const lampSpot = exp(length(q.sub(vec2(0.50 + seedOff, 0.56))).mul(-3.8)).mul(0.82);
-      const col = vec3(1.0, 0.36, 0.05).mul(float(0.16).add(lampSpot)).mul(edgeVig).mul(float(1.0).sub(post.mul(0.75)));
-      return makeStreetMat(col);
-    };
-    const stalls = [
-      { x: -8.6, z: -15.2, w: 2.3, off: -0.06 },
-      { x: 0.8, z: -14.2, w: 2.2, off: -0.04 },
-    ];
-    for (const s of stalls) {
-      const glowBox = new THREE.Mesh(new THREE.PlaneGeometry(s.w * 0.84, 1.15), mkStallMat(s.off));
-      glowBox.position.set(s.x, GROUND_Y + 1.14, s.z + 0.05);
-      base.add(glowBox);
-      for (let k = 0; k < 3; k++) {
-        const u = (k + 0.5 + (r() - 0.5) * 0.2) / 3 - 0.5;
-        const sag = (0.25 - u * u) * 0.9;
-        lights.push({
-          p: [s.x + u * s.w * 0.90 + (r() - 0.5) * 0.18, GROUND_Y + 1.96 - sag + (r() - 0.5) * 0.12, s.z + 0.35],
-          c: pickWarm(),
-          i: bulbEnergy(0.58),
-          r: 0.008,
-          tw: r() < 0.4 ? r() : -1,
-        });
-      }
-    }
-  }
-
-  // ---- 8. Sparse Receding Avenue Bokeh Depth (z = -22m..-48m, quiet dreamy far orbs!) ----
-  for (let k = 0; k < 24; k++) {
-    const z = -22 - Math.pow(r(), 1.15) * 26;
+  // ---- 7. Ultra-Sparse Distant Avenue Depth (z = -24m..-44m, a few quiet far specks) ----
+  for (let k = 0; k < 7; k++) {
+    const z = -24 - Math.pow(r(), 1.15) * 20;
     const xCenter = z * 0.50;
-    const xPos = xCenter + (r() - 0.5) * (16 + (-z) * 0.45);
-    const yPos = GROUND_Y + 0.45 + Math.pow(r(), 1.25) * 4.2;
+    const xPos = xCenter + (r() - 0.5) * (14 + (-z) * 0.38);
+    const yPos = GROUND_Y + 0.55 + Math.pow(r(), 1.25) * 3.2;
     const kind = r();
     let c, intensity, rad;
-    if (kind < 0.72) {
+    if (kind < 0.78) {
       c = pickWarm();
-      intensity = 0.16 + Math.pow(r(), 1.6) * 0.52;
+      intensity = 0.18 + Math.pow(r(), 1.6) * 0.46;
       rad = 0.012 + r() * 0.014;
-    } else if (kind < 0.90) {
-      c = [1.0, 0.02, 0.01];
-      intensity = 0.22 + Math.pow(r(), 1.5) * 0.58;
-      rad = 0.015;
     } else {
-      c = [0.06, 0.28, 1.0];
-      intensity = 0.18 + Math.pow(r(), 1.5) * 0.40;
-      rad = 0.014;
+      c = [1.0, 0.02, 0.01];
+      intensity = 0.20 + Math.pow(r(), 1.5) * 0.48;
+      rad = 0.015;
     }
     lights.push({
       p: [xPos, yPos, z],
@@ -432,17 +368,11 @@ export function createStreet({ seed = 23 } = {}) {
 
       if (dynamicMesh && dynamicMesh.userData.posAttr) {
         const arr = dynamicMesh.userData.posAttr.array;
-        const carPh1 = ((t * 0.040 + 0.32) % 1.0);
-        const cx1 = -16.0 + carPh1 * 22.0;
-        const cz1 = -13.6 - carPh1 * 2.2;
-        arr[0] = cx1;        arr[1] = GROUND_Y + 0.72; arr[2] = cz1;
-        arr[4] = cx1 + 1.25; arr[5] = GROUND_Y + 0.72; arr[6] = cz1;
-
-        const carPh2 = ((t * 0.030 + 0.68) % 1.0);
-        const cx2 = 2.0 - carPh2 * 26.0;
-        const cz2 = -22.5;
-        arr[8] = cx2;         arr[9] = GROUND_Y + 0.70; arr[10] = cz2;
-        arr[12] = cx2 + 1.35; arr[13] = GROUND_Y + 0.70; arr[14] = cz2;
+        const carPh1 = ((t * 0.032 + 0.32) % 1.0);
+        const cx1 = -16.5 + carPh1 * 22.0;
+        const cz1 = -18.8 - carPh1 * 2.2;
+        arr[0] = cx1;        arr[1] = GROUND_Y + 0.70; arr[2] = cz1;
+        arr[4] = cx1 + 1.25; arr[5] = GROUND_Y + 0.70; arr[6] = cz1;
 
         dynamicMesh.userData.posAttr.needsUpdate = true;
       }

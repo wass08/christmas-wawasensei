@@ -9,26 +9,26 @@ export function frostSetup({ isMobile, layout, regionW, regionH, full = false })
   const GH = Math.round(regionH * cellsPerM);
 
   // Delicate dendritic Kobayashi regime:
-  // - Edge mode: warm center pocket keeps a clear viewing window framed by sweeping ferns
-  // - Full mode: faster tip velocity (tau=1.08e-4, teqDry=1.56), stronger 6-fold anisotropy
-  //   (delta=0.072), and lower pre-roll cooling (cool=0.22) + high latent heat (K=3.58) so giant
-  //   multi-scale lacy feather fronds sweep and interlock across the entire pane in ~2500 steps
-  //   (<1.5s load) without fattening into blobs!
+  // - Edge mode (?frost=edge): warm center pocket keeps a clear viewing window framed by sweeping ferns
+  // - Full mode (default): finer, lacier micro-dendrites concentrated near the cold frame edges,
+  //   corners, and muntin — tapering out naturally into the thin frozen-condensation veil toward
+  //   the center of the pane. Higher latent heat (K=3.72) and thinner interface (epsBar=0.0031)
+  //   keep arms ultra-delicate rather than fat opaque fronds, and shorter pre-roll keeps load < 1.1s.
   const params = {
     dx: 0.0265,
     dt: 1.42e-4,
-    tau: full ? 1.06e-4 : 1.32e-4,
-    epsBar: full ? 0.0035 : 0.0038,
-    delta: full ? 0.074 : 0.066,
-    K: full ? 3.62 : 3.25,
-    noise: full ? 0.65 : 0.58,
-    cool: full ? 0.20 : 0.46,
-    grain: full ? (isMobile ? 172 : 256) : (isMobile ? 96 : 144),
-    teqDry: full ? 1.58 : 1.38,
+    tau: full ? 1.10e-4 : 1.32e-4,
+    epsBar: full ? 0.0030 : 0.0038,
+    delta: full ? 0.076 : 0.066,
+    K: full ? 3.76 : 3.25,
+    noise: full ? 0.68 : 0.58,
+    cool: full ? 0.28 : 0.46,
+    grain: full ? (isMobile ? 128 : 186) : (isMobile ? 96 : 144),
+    teqDry: full ? 1.40 : 1.38,
     teqFog: 1.52,
     teqWater: 1.26,
-    teqGrad: full ? 0.28 : 0.36,
-    interiorSeeds: 0.045,
+    teqGrad: full ? 0.44 : 0.36,
+    interiorSeeds: full ? 0.012 : 0.045,
     fullMode: full ? 1 : 0,
     liveStepScale: isMobile ? 0.45 : 0.55,
     barU0: (layout.xB - layout.barHalf - layout.rx0) / regionW,
