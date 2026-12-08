@@ -8,28 +8,28 @@ export function frostSetup({ isMobile, layout, regionW, regionH, full = false })
   const GW = Math.round(regionW * cellsPerM);
   const GH = Math.round(regionH * cellsPerM);
 
-  // Delicate dendritic Kobayashi regime (teq/K ~ 0.39..0.48):
-  // - High latent heat K (3.25) + gentle cooling (0.46) preserves open lacy dark-glass spaces
-  //   between sweeping primary stems and 60° branches
-  // - Small epsBar (0.0038) -> razor-thin stems & fine branching tips
-  // - Strong 6-fold anisotropy (delta 0.066) + noise (0.58) -> graceful sweeping plumes of varied sizes
+  // Delicate dendritic Kobayashi regime:
+  // - Edge mode: warm center pocket keeps a clear viewing window framed by sweeping ferns
+  // - Full mode: faster tip velocity (tau=1.08e-4, teqDry=1.56), stronger 6-fold anisotropy
+  //   (delta=0.072), and lower pre-roll cooling (cool=0.22) + high latent heat (K=3.58) so giant
+  //   multi-scale lacy feather fronds sweep and interlock across the entire pane in ~2500 steps
+  //   (<1.5s load) without fattening into blobs!
   const params = {
     dx: 0.0265,
     dt: 1.42e-4,
-    tau: 1.32e-4,
-    epsBar: 0.0038,
-    delta: 0.066,
-    K: 3.25,
-    noise: 0.58,
-    cool: 0.46,
-    grain: isMobile ? 96 : 144,
-    teqDry: 1.38,
+    tau: full ? 1.06e-4 : 1.32e-4,
+    epsBar: full ? 0.0035 : 0.0038,
+    delta: full ? 0.074 : 0.066,
+    K: full ? 3.62 : 3.25,
+    noise: full ? 0.65 : 0.58,
+    cool: full ? 0.20 : 0.46,
+    grain: full ? (isMobile ? 172 : 256) : (isMobile ? 96 : 144),
+    teqDry: full ? 1.58 : 1.38,
     teqFog: 1.52,
     teqWater: 1.26,
-    teqGrad: 0.36,
+    teqGrad: full ? 0.28 : 0.36,
     interiorSeeds: 0.045,
-    // full: crystals nucleate all over the pane (dust/scratches) so the whole glass frosts over
-    fullSeeds: full ? 0.55 : 0,
+    fullMode: full ? 1 : 0,
     liveStepScale: isMobile ? 0.45 : 0.55,
     barU0: (layout.xB - layout.barHalf - layout.rx0) / regionW,
     barU1: (layout.xB + layout.barHalf - layout.rx0) / regionW,

@@ -74,7 +74,7 @@ function featherBlades(mm, ax, perp, env, spacing, seedOff) {
   return { h, cov, edge, crest, slope };
 }
 
-export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout }) {
+export function createGlassMaterial({ frost, streetTex, diffuseTex, wideDiffTex, u, layout }) {
   const m = new THREE.MeshBasicNodeMaterial();
   const W = frost.W, H = frost.H;
   const px = vec2(1 / W, 1 / H);
@@ -109,10 +109,13 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
     const dirSmooth = g2.xy;
     const envBlur = g2.z;
     const baseOrient = texture(frost.tex2, stNearest).w;
+    // Continuous frozen-condensation / hoarfrost veil field (0 in ?frost=edge & wiped strokes, 0.36..1 on full pane)
+    const veilField = texture(frost.tex3, st0).x;
 
     // Exact same graceful botanical curl as frost.js makeAux
-    const curl = sin(st0.x.mul(6.8).add(st0.y.mul(4.9))).mul(0.28)
-      .add(cos(st0.x.mul(3.8).sub(st0.y.mul(6.4))).mul(0.15));
+    const hasFullMode = smoothstep(0.02, 0.16, texture(frost.tex3, st0).y);
+    const curl = sin(st0.x.mul(6.8).add(st0.y.mul(4.9))).mul(mix(0.28, 0.38, hasFullMode))
+      .add(cos(st0.x.mul(3.8).sub(st0.y.mul(6.4))).mul(mix(0.15, 0.22, hasFullMode)));
     const theta = baseOrient.add(curl);
 
     // 3 hexagonal Ih ice crystallographic axes (0°, +60°, +120°)
@@ -171,21 +174,21 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
 
     // ---- TWO-SCALE SMOOTH GLASSY FERN GEOMETRY ----
     // 1. Razor-thin glassy central stem backbone (carved lean so main stems look like fine ice needles!)
-    const stemCore = smoothstep(0.58, 0.86, phi);
+    const stemCore = smoothstep(0.60, 0.88, phi);
     const lapLocal = phi.sub(pL.add(pR).add(pD).add(pU).mul(0.25));
     const stemSpine = smoothstep(0.012, 0.14, lapLocal).mul(smoothstep(0.36, 0.70, phi));
 
-    // 2. Primary smooth glassy ±60° feather blades (~2.35mm spacing -> silky smooth crystal facets!)
-    const envPrimary = clamp(envBlur.mul(1.26).add(phi.mul(0.20)), 0.0, 1.0);
-    const nA0 = featherBlades(mm, u0, p0, envPrimary.mul(wFlank0), float(2.35), float(3.1));
-    const nA1 = featherBlades(mm, u1, p1, envPrimary.mul(wFlank1), float(2.35), float(17.4));
-    const nA2 = featherBlades(mm, u2, p2, envPrimary.mul(wFlank2), float(2.35), float(31.7));
+    // 2. Primary smooth glassy ±60° feather blades (~2.15mm spacing -> sleek continuous ice prisms!)
+    const envPrimary = clamp(envBlur.mul(1.26).add(phi.mul(0.18)), 0.0, 1.0);
+    const nA0 = featherBlades(mm, u0, p0, envPrimary.mul(wFlank0), float(2.15), float(3.1));
+    const nA1 = featherBlades(mm, u1, p1, envPrimary.mul(wFlank1), float(2.15), float(17.4));
+    const nA2 = featherBlades(mm, u2, p2, envPrimary.mul(wFlank2), float(2.15), float(31.7));
 
-    // 3. Delicate fine secondary fringe needles (~1.48mm spacing, Nyquist-clean & silky smooth!)
-    const envFine = clamp(envBlur.mul(1.28).sub(0.08), 0.0, 1.0);
-    const nB0 = featherBlades(mm, u0, p0, envFine.mul(wFlank0), float(1.48), float(53.2));
-    const nB1 = featherBlades(mm, u1, p1, envFine.mul(wFlank1), float(1.48), float(71.8));
-    const nB2 = featherBlades(mm, u2, p2, envFine.mul(wFlank2), float(1.48), float(89.5));
+    // 3. Delicate fine secondary fringe needles (~1.28mm spacing, concentrated at outer feather tips!)
+    const envFine = clamp(envBlur.mul(1.24).sub(0.10), 0.0, 1.0);
+    const nB0 = featherBlades(mm, u0, p0, envFine.mul(wFlank0), float(1.28), float(53.2));
+    const nB1 = featherBlades(mm, u1, p1, envFine.mul(wFlank1), float(1.28), float(71.8));
+    const nB2 = featherBlades(mm, u2, p2, envFine.mul(wFlank2), float(1.28), float(89.5));
 
     const covA = max(max(nA0.cov, nA1.cov), nA2.cov);
     const covB = max(max(nB0.cov, nB1.cov), nB2.cov);
@@ -193,16 +196,19 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
     const edgeB = max(max(nB0.edge, nB1.edge), nB2.edge);
     const crestA = max(max(nA0.crest, nA1.crest), nA2.crest);
     const crestB = max(max(nB0.crest, nB1.crest), nB2.crest);
-    const hNeedles = max(max(nA0.h, nA1.h), nA2.h).mul(0.75).add(max(max(nB0.h, nB1.h), nB2.h).mul(0.35));
+    const hNeedles = max(max(nA0.h, nA1.h), nA2.h).mul(0.78).add(max(max(nB0.h, nB1.h), nB2.h).mul(0.28));
 
     // Crisp union of thin central stem + smooth ±60° chevron feather blades
-    const a = clamp(max(stemCore.mul(0.95), max(covA, covB.mul(0.82))), 0.0, 1.0);
+    const a = clamp(max(stemCore.mul(0.95), max(covA, covB.mul(0.76))), 0.0, 1.0);
 
-    // Crisp luminous crystal bevel edge (macro stem edge + individual feather blade edges)
-    const stemEdge = smoothstep(0.34, 0.74, phi).mul(clamp(gradMag.mul(1.45), 0.0, 1.0)).mul(0.60);
-    const sharpRim = clamp(max(max(edgeA, edgeB.mul(0.75)), stemEdge), 0.0, 1.0);
-    // Crisp central prism ridge down every main stem & feather blade
-    const spine = clamp(max(stemSpine, max(crestA.mul(0.88), crestB.mul(0.45))), 0.0, 1.0).mul(a);
+    // Crisp luminous crystal bevel edge: keep primary feathers sleek & glassy, secondary fringe subtle
+    // on outer margins only, and soften interior hub seams so stems read as continuous glass-ice veins!
+    const outerTipMask = float(1.0).sub(stemCore.mul(0.72));
+    const hubSoft = float(1.0).sub(stemCore.mul(0.30));
+    const stemEdge = smoothstep(0.34, 0.74, phi).mul(clamp(gradMag.mul(1.45), 0.0, 1.0)).mul(0.64);
+    const sharpRim = clamp(max(max(edgeA.mul(0.86).mul(hubSoft), edgeB.mul(0.38).mul(outerTipMask)), stemEdge), 0.0, 1.0);
+    // Crisp continuous central prism ridge down every main stem & primary feather blade
+    const spine = clamp(max(stemSpine.mul(1.18), max(crestA.mul(0.90).mul(hubSoft), crestB.mul(0.30).mul(outerTipMask))), 0.0, 1.0).mul(a);
 
     // ---- Localized Granular Hoarfrost / Rime (cold putty corners & organic frost-base clusters) ----
     const dFrameL = smoothstep(0.056, 0.0, wp.x.sub(fXS));
@@ -230,18 +236,43 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
       .mul(float(1.0).sub(a))
       .mul(float(1.0).sub(smoothstep(0.04, 0.22, water)));
 
-    const totalIce = clamp(max(a, max(rime.mul(0.85), frostDust.mul(0.90))), 0.0, 1.0);
+    // ---- Continuous Granular Frozen-Condensation Veil (full-pane hoarfrost underneath the ferns) ----
+    const hasVeil = smoothstep(0.02, 0.16, veilField);
+    // Rich multi-scale organic frost drift & lacy frozen-dew variation (never flat uniform sandpaper!)
+    const veilMacro = mx_noise_float(vec3(mm.mul(0.014), 11.7)).mul(0.5).add(0.5);
+    const veilFine1 = mx_noise_float(vec3(mm.mul(0.042), 5.3)).mul(0.5).add(0.5);
+    const veilFine2 = mx_noise_float(vec3(mm.mul(0.155), 17.9)).mul(0.5).add(0.5);
+    const veilMicro = mx_noise_float(vec3(mm.mul(0.72), 51.2)).mul(0.5).add(0.5);
+    const veilPatch = veilMacro.mul(0.42).add(veilFine1.mul(0.30)).add(veilFine2.mul(0.18)).add(veilMicro.mul(0.10));
+    // Subtle lacy crystalline frost-wisp network inside the frozen condensation veil
+    const wispVeilA = abs(mx_noise_float(vec3(mm.mul(0.055), 37.1)));
+    const wispVeilB = abs(mx_noise_float(vec3(mm.mul(0.18), 63.4)));
+    const lacyVeil = smoothstep(0.34, 0.02, wispVeilA).mul(0.55).add(smoothstep(0.30, 0.02, wispVeilB).mul(0.45));
+    // Subtle crystalline frost skirt around fern bases so fronds grow seamlessly out of the veil!
+    const fernSkirt = smoothstep(0.05, 0.55, envBlur).mul(0.24);
+    const veilRaw = clamp(
+      veilField.mul(mix(0.46, 1.34, veilPatch))
+        .add(lacyVeil.mul(veilField).mul(0.18))
+        .add(fernSkirt.mul(hasVeil)),
+      0.0,
+      1.0,
+    ).mul(hasVeil);
+    const veilGrain = clamp(veilRaw.mul(mix(0.68, 1.24, hoarSpark)), 0.0, 1.0);
+    const veilCryst = smoothstep(0.52, 0.05, hoar.f1).mul(mix(0.38, 1.0, hoar.id)).mul(veilRaw);
+
+    const totalIce = clamp(max(max(a, veilGrain.mul(0.92)), max(rime.mul(0.85), frostDust.mul(0.90))), 0.0, 1.0);
 
     // ---- Smooth 3D Glassy Faceted Crystal Normal ----
     const needleSlopeA = nA0.slope.add(nA1.slope).add(nA2.slope);
     const needleSlopeB = nB0.slope.add(nB1.slope).add(nB2.slope);
     const stemSlope = grad.mul(-2.6).add(domeGrad.mul(-2.0)).mul(stemCore);
-    const hoarTilt = hoar.tilt.mul(rime.mul(0.80).add(frostDust.mul(0.95)));
+    const hoarTilt = hoar.tilt.mul(rime.mul(0.80).add(frostDust.mul(0.95)).add(veilGrain.mul(0.68).mul(float(1.0).sub(a.mul(0.55)))));
     const iceSlope = stemSlope.add(needleSlopeA.mul(1.35)).add(needleSlopeB.mul(0.55)).add(hoarTilt);
     const nIce = normalize(vec3(iceSlope, 1.0));
 
-    // ---- Clean Glassy Street Refraction + Prismatic Chromatic Dispersion ----
+    // ---- Clean Glassy Street Refraction + Prismatic Chromatic Dispersion + Two-Scale Frosted Diffusion ----
     const refrIce = iceSlope.mul(0.0028).mul(totalIce);
+    const refrVeil = hoar.tilt.mul(veilGrain).mul(0.0052);
     const refrWater = wgrad.mul(0.011);
     const fogJitter = vec2(
       mx_noise_float(vec3(mm.mul(0.32), 2.1)),
@@ -255,54 +286,82 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
     const refrG = texture(streetTex, screenUV.add(refr)).g;
     const refrB = texture(streetTex, screenUV.add(refr.mul(float(1.0).sub(dispAmt)))).b;
     const clear = vec3(refrR, refrG, refrB);
-    const diff = texture(diffuseTex, screenUV.add(refr.mul(1.35))).rgb;
+    const diff = texture(diffuseTex, clamp(screenUV.add(refr.mul(1.35)).add(refrVeil.mul(1.8)), vec2(0.002), vec2(0.998))).rgb;
+    const wideDiff = wideDiffTex
+      ? texture(wideDiffTex, clamp(screenUV.add(refrVeil.mul(1.0)), vec2(0.002), vec2(0.998))).rgb
+      : diff;
     const lumBack = dot(diff, vec3(0.28, 0.58, 0.14));
+    const lumWide = dot(wideDiff, vec3(0.28, 0.58, 0.14));
     const lumClear = dot(clear, vec3(0.28, 0.58, 0.14));
 
     // ---- PHOTOREAL TRANSLUCENT GLASSY ICE OPTICS ----
-    // High contrast between genuinely transparent smooth glassy ice bodies vs razor-crisp
-    // luminous crystal edges, central spines, and glowing backlit bokeh transmission!
+    // Works seamlessly for BOTH ?frost=edge (veilField = 0, crystal-clear dark center glass)
+    // AND full frosted pane (veilField > 0, continuous sparkly frozen-condensation veil diffusing
+    // night lights into luminous warm halos with translucent backlit fern fronds etched on top!).
     const room = u.room;
 
     const crystalThick = clamp(thk.mul(0.55).add(hNeedles.mul(0.45)), 0.0, 1.0);
-    // Keep thin crystal faces very glassy & transparent (low milky veil!); only dense hoarfrost veils strongly
+    // Edge mode: thin crystal faces stay glassy & transparent. Full mode: veil smoothly diffuses
+    // 100% of direct view into soft backlit halos (zero sharp bokeh leaking through the veil!).
+    const veilDiffMix = smoothstep(0.02, 0.26, veilField);
     const veil = clamp(
       a.mul(mix(0.025, 0.11, crystalThick))
-        .add(sharpRim.mul(0.09))
+        .add(sharpRim.mul(mix(0.09, 0.05, veilDiffMix)))
         .add(rime.mul(0.42))
-        .add(frostDust.mul(0.18)),
+        .add(frostDust.mul(0.18))
+        .add(veilGrain.mul(mix(0.14, 0.34, veilRaw))),
       0.0,
-      0.64,
+      0.60,
     );
-    const transmitted = mix(clear, clear.mul(0.84).add(diff.mul(0.26)), clamp(a.mul(0.18).add(rime.mul(0.50)), 0.0, 0.78));
+    const transmittedEdge = mix(clear, clear.mul(0.84).add(diff.mul(0.26)), clamp(a.mul(0.18).add(rime.mul(0.50)), 0.0, 0.78));
+    // Through full-pane hoarfrost veil: lights bloom into lush, warm, pebbled translucent halos!
+    // Boost warm transmitted glow so streetlamps & Christmas lights shine richly through the frost!
+    const veilBack = mix(diff, wideDiff, clamp(veilRaw.mul(0.68).add(0.16), 0.16, 0.84))
+      .mul(mix(1.48, 0.94, veilRaw))
+      .mul(mix(0.84, 1.24, veilCryst.mul(0.60).add(veilMicro.mul(0.40))));
+    // Glassy fern fronds on top of the veil carve crisp translucent optical relief inside their body
+    // while channeling glowing warm backlight brightly along their faceted rims & spines!
+    const fernRelief = float(1.0).sub(a.mul(0.40).mul(veilDiffMix).mul(float(1.0).sub(sharpRim.mul(0.75))).mul(float(1.0).sub(spine.mul(0.65))));
+    const transmitted = mix(transmittedEdge, veilBack.mul(fernRelief), veilDiffMix);
 
-    // 1. Vivid forward-scattering of backlit street bokeh through the glassy feather blades & edges!
-    const scatterWeight = a.mul(0.18)
-      .add(sharpRim.mul(1.18))
-      .add(spine.mul(0.86))
+    // 1. Vivid forward-scattering of backlit street bokeh through glassy feather blades, spines & veil!
+    //    In full mode, backlit ferns glow WARM GOLDEN-IVORY along spines & rims instead of flat grey!
+    const scatterWeight = a.mul(mix(0.18, 0.16, veilDiffMix))
+      .add(sharpRim.mul(mix(1.18, 1.48, veilDiffMix)))
+      .add(spine.mul(mix(0.86, 1.32, veilDiffMix)))
       .add(rime.mul(0.60))
       .add(frostDust.mul(0.54));
-    const backLight = clear.mul(1.28).add(diff.mul(1.20)).add(vec3(lumBack.mul(0.16).add(lumClear.mul(0.18))));
-    const forwardGlow = backLight.mul(scatterWeight).mul(0.80);
+    const backLightEdge = clear.mul(1.28).add(diff.mul(1.20)).add(vec3(lumBack.mul(0.16).add(lumClear.mul(0.18))));
+    const backLightFull = diff.mul(1.75).add(wideDiff.mul(1.85)).add(vec3(lumWide.mul(0.10).add(lumBack.mul(0.08))));
+    const backLight = mix(backLightEdge, backLightFull, veilDiffMix);
+    const veilForward = mix(diff, wideDiff, 0.45)
+      .mul(veilGrain)
+      .mul(mix(0.48, 1.05, veilCryst.mul(0.7).add(lacyVeil.mul(0.3))))
+      .mul(1.22);
+    const forwardGlow = backLight.mul(scatterWeight).mul(mix(0.76, 0.98, veilDiffMix)).add(veilForward);
 
-    // 2. Crisp icy silver-blue moonlight scatter (subtle glassy body so dark night shows through,
-    //    crisp luminous edges, central ribs & granular hoarfrost!)
-    const skyScatter = vec3(0.58, 0.74, 0.96).mul(
-      a.mul(mix(0.015, 0.040, crystalThick))
-        .add(sharpRim.mul(0.145))
-        .add(spine.mul(0.120))
+    // 2. Crisp icy nocturnal blue-silver moonlight scatter:
+    //    Restrained on full-pane fern bodies so thin crystal interiors stay glassy & translucent;
+    //    brighter on raised spines, bevels, and thick cold-frame hoarfrost drifts!
+    const rimAmbientScale = mix(float(1.0), float(0.42), veilDiffMix);
+    const skyScatter = vec3(0.48, 0.68, 0.96).mul(
+      a.mul(mix(0.015, 0.032, crystalThick)).mul(mix(1.0, 0.45, veilDiffMix))
+        .add(sharpRim.mul(0.145).mul(rimAmbientScale))
+        .add(spine.mul(0.130).mul(mix(1.0, 0.64, veilDiffMix)))
         .add(rime.mul(0.185))
-        .add(frostDust.mul(0.14)),
+        .add(frostDust.mul(0.14))
+        .add(veilGrain.mul(mix(0.020, 0.105, pow(veilRaw, 1.25))).mul(mix(0.76, 1.30, veilCryst))),
     );
 
-    // 3. Warm indoor lamp light catching the 3D faceted crystal prism slopes & hoarfrost
+    // 3. Warm indoor lamp light catching the 3D faceted crystal prism slopes & granular hoarfrost veil
     const ndlIce = clamp(dot(nIce, Lroom), 0.0, 1.0);
-    const roomScatter = vec3(1.0, 0.87, 0.72).mul(room).mul(
-      a.mul(ndlIce.mul(0.036))
-        .add(sharpRim.mul(float(0.035).add(ndlIce.mul(0.092))))
-        .add(spine.mul(float(0.032).add(ndlIce.mul(0.082))))
-        .add(rime.mul(float(0.082).add(ndlIce.mul(0.115))))
-        .add(frostDust.mul(0.08)),
+    const roomScatter = vec3(1.0, 0.86, 0.70).mul(room).mul(
+      a.mul(ndlIce.mul(0.030)).mul(mix(1.0, 0.50, veilDiffMix))
+        .add(sharpRim.mul(float(0.032).add(ndlIce.mul(0.095))).mul(mix(1.0, 0.54, veilDiffMix)))
+        .add(spine.mul(float(0.032).add(ndlIce.mul(0.092))).mul(mix(1.0, 0.72, veilDiffMix)))
+        .add(rime.mul(float(0.075).add(ndlIce.mul(0.115))))
+        .add(frostDust.mul(0.08))
+        .add(veilGrain.mul(float(0.012).add(ndlIce.mul(0.044))).mul(mix(0.74, 1.28, veilCryst))),
     );
 
     // 4. Razor-sharp glassy specular highlights on the smooth prismatic crystal faces!
@@ -310,12 +369,13 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
       .mul(totalIce)
       .mul(mix(0.65, 1.85, sharpRim.add(spine).min(1.0)))
       .mul(float(1.0).sub(rime.mul(0.38)))
+      .mul(mix(float(1.0), float(0.45), veilGrain.mul(float(1.0).sub(a))))
       .mul(room)
-      .mul(1.10);
+      .mul(1.05);
 
     const Hout = normalize(Lout.negate().add(V));
     const iceSpecRim = pow(max(dot(nIce, Hout), 0.0), 60.0)
-      .mul(sharpRim.add(spine.mul(0.70)))
+      .mul(sharpRim.add(spine.mul(0.70)).add(veilCryst.mul(0.28)))
       .mul(0.42);
 
     // 5. Crisp HDR pinpoint ice-diamond glints sparkling at crystal edges, spines & hoarfrost facets!
@@ -329,10 +389,11 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
     const glintMask = smoothstep(0.14, 0.0, length(gpos))
       .mul(select(gh.greaterThan(0.86), float(1.0), float(0.0)))
       .mul(tw)
-      .mul(sharpRim.mul(1.35).add(spine.mul(0.95)).add(rime.mul(1.05)).add(frostDust.mul(1.30)));
+      .mul(sharpRim.mul(1.35).add(spine.mul(0.95)).add(rime.mul(1.05)).add(frostDust.mul(1.30)).add(veilCryst.mul(0.75)));
+    const glintEnergy = mix(lumBack.mul(4.2).add(lumClear.mul(2.8)), lumWide.mul(5.0).add(lumBack.mul(3.5)), veilDiffMix);
     const glintCol = mix(vec3(0.88, 0.96, 1.0), vec3(1.0, 0.90, 0.70), hash(gid.add(7.0)))
       .mul(glintMask)
-      .mul(float(2.4).add(lumBack.mul(4.2)).add(lumClear.mul(2.8)));
+      .mul(float(2.2).add(glintEnergy));
 
     let col = transmitted.mul(float(1.0).sub(veil))
       .add(forwardGlow)
@@ -385,7 +446,7 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
       .mul(fresnel.mul(2.8).add(0.14))
       .mul(room)
       .mul(mix(0.72, 1.28, smudge));
-    col = col.add(glassRefl.mul(float(1.0).sub(a.mul(0.62))).mul(float(1.0).sub(fogA.mul(0.65))));
+    col = col.add(glassRefl.mul(float(1.0).sub(a.mul(0.62))).mul(float(1.0).sub(veilGrain.mul(0.72))).mul(float(1.0).sub(fogA.mul(0.65))));
 
     // Crisp contact shadow right where the glass meets the wooden putty fillet
     const dLeft = smoothstep(0.0, 0.015, wp.x.sub(fXS));
@@ -395,7 +456,8 @@ export function createGlassMaterial({ frost, streetTex, diffuseTex, u, layout })
     const frameAO = mix(0.46, 1.0, min(min(dLeft, dBot), min(dTop, dBar)));
     col = col.mul(frameAO);
 
-    return vec4(mix(col, clear, u.view), 1);
+    const streetRaw = texture(streetTex, screenUV).rgb;
+    return vec4(mix(col, streetRaw, u.view), 1);
   })();
 
   return m;

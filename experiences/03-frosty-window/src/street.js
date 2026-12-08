@@ -28,12 +28,12 @@ function makeStreetMat(rgbNode, { depthWrite = true } = {}) {
   return m;
 }
 
-// Warm vintage streetlamp lanterns: [x, y, z, intensity]
+// Warm vintage streetlamp lanterns: [x, y, z, intensity] — well-spaced for calm chiaroscuro
 const LAMPS = [
-  [-5.2, 0.90, -5.4, 1.45],
-  [0.95, 1.18, -9.0, 1.25],
-  [-11.0, 1.28, -14.5, 1.05],
-  [-7.2, 1.15, -22.5, 0.85],
+  [-8.0, 1.25, -8.2, 1.15],
+  [0.65, 1.05, -9.2, 1.05],
+  [-13.4, 1.12, -17.5, 0.80],
+  [-7.5, 1.05, -24.5, 0.60],
 ];
 
 // Deep, physically rich linear spectral chromaticities (rich amber/gold/ruby/emerald at medium exposure;
@@ -70,8 +70,8 @@ export function createStreet({ seed = 23 } = {}) {
 
   const pickWarm = () => WARM_BULBS[Math.floor(r() * WARM_BULBS.length)];
   const pickJewel = () => JEWEL_BULBS[Math.floor(r() * JEWEL_BULBS.length)];
-  // Realistic log-normal bulb intensity variation: deep dim recessed bulbs + blazing luminous hero bulbs!
-  const bulbEnergy = (baseI) => baseI * (0.26 + Math.pow(r(), 1.80) * 2.75);
+  // Realistic log-normal bulb intensity variation: deep dim recessed bulbs + luminous hero bulbs
+  const bulbEnergy = (baseI) => baseI * (0.24 + Math.pow(r(), 2.0) * 2.15);
 
   // Analytic night lighting: deep dark velvet midnight shadows + localized warm tungsten pools
   const lit = (albedo, n, extra = vec3(0)) => {
@@ -108,7 +108,7 @@ export function createStreet({ seed = 23 } = {}) {
     const cobble = hash(floor(p.xz.mul(3.0))).mul(0.28).add(0.72);
     const snow = vec3(0.16, 0.21, 0.34).mul(float(1).sub(tracks)).mul(cobble);
     // Warm golden reflection pools on snow/wet cobbles beneath the market stalls & tree
-    const shopBounce = vec3(0.095, 0.040, 0.010)
+    const shopBounce = vec3(0.068, 0.028, 0.007)
       .mul(smoothstep(-7.5, -15.5, p.z))
       .mul(smoothstep(-26.0, -17.0, p.z))
       .mul(float(0.45).add(sin(p.x.mul(0.55).add(1.0)).mul(0.55)));
@@ -116,7 +116,7 @@ export function createStreet({ seed = 23 } = {}) {
     const puddle = smoothstep(0.55, 0.92, sin(p.x.mul(1.7).add(sin(p.z.mul(0.9)).mul(1.2))).mul(0.5).add(0.5))
       .mul(smoothstep(-4.5, -11.5, p.z))
       .mul(smoothstep(-19.0, -11.5, p.z));
-    const cobbleSpec = vec3(0.14, 0.065, 0.016).mul(puddle);
+    const cobbleSpec = vec3(0.105, 0.048, 0.012).mul(puddle);
     const groundM = makeStreetMat(lit(snow, vec3(0, 1, 0), shopBounce.add(cobbleSpec)));
 
     const g = new THREE.Mesh(new THREE.PlaneGeometry(160, 95), groundM);
@@ -173,58 +173,58 @@ export function createStreet({ seed = 23 } = {}) {
       for (let c = 0; c < cols; c++) {
         const wx = x + (c + 0.5) * (w / cols) + (r() - 0.5) * 0.14;
         const wy = GROUND_Y + 1.55 + f * floorStep;
-        const shop = f === 0 && r() < 0.42;
-        const on = r() < 0.30;
-        const ww = shop ? (w / cols) * 0.84 : (0.70 + r() * 0.34);
-        const wh = shop ? 1.85 : (1.10 + r() * 0.40);
-        const level = shop ? (0.78 + r() * 0.85) : (0.36 + r() * 0.75);
+        const shop = f === 0 && r() < 0.26;
+        const on = r() < 0.20;
+        const ww = shop ? (w / cols) * 0.78 : (0.68 + r() * 0.30);
+        const wh = shop ? 1.65 : (1.05 + r() * 0.36);
+        const level = shop ? (0.48 + r() * 0.48) : (0.28 + r() * 0.52);
         const mesh = new THREE.Mesh(
           new THREE.PlaneGeometry(ww, wh),
-          on || shop ? winMat(r(), level, r() < 0.65 ? 1 : 0, shop || r() < 0.5) : darkWin,
+          on || shop ? winMat(r(), level, r() < 0.65 ? 1 : 0, shop || r() < 0.45) : darkWin,
         );
         mesh.position.set(wx, wy, z + 0.04);
         base.add(mesh);
 
         // Occasional warm pendant / advent star inside glowing shopfronts & cozy windows
-        if (shop && r() < 0.72) {
-          const nShop = 1 + Math.floor(r() * 3);
+        if (shop && r() < 0.42) {
+          const nShop = 1 + Math.floor(r() * 2);
           for (let s = 0; s < nShop; s++) {
             lights.push({
-              p: [wx + (r() - 0.5) * ww * 0.68, wy + (r() - 0.35) * 0.65, z + 0.14],
+              p: [wx + (r() - 0.5) * ww * 0.65, wy + (r() - 0.35) * 0.55, z + 0.14],
               c: pickWarm(),
-              i: bulbEnergy(0.75),
-              r: 0.022 + r() * 0.024,
+              i: bulbEnergy(0.55),
+              r: 0.020 + r() * 0.020,
               tw: r() < 0.25 ? r() : -1,
             });
           }
-        } else if (on && r() < 0.45) {
+        } else if (on && r() < 0.32) {
           lights.push({
-            p: [wx + (r() - 0.5) * 0.22, wy - 0.08 + r() * 0.24, z + 0.12],
+            p: [wx + (r() - 0.5) * 0.20, wy - 0.06 + r() * 0.20, z + 0.12],
             c: pickWarm(),
-            i: bulbEnergy(0.85),
-            r: 0.018,
+            i: bulbEnergy(0.62),
+            r: 0.016,
             tw: r() < 0.3 ? r() : -1,
           });
         }
       }
     }
 
-    // Organic drooping fairy-light swags on select eaves (NEVER flat coin rows: natural sag + gaps + jitter!)
-    if (r() < 0.42) {
-      const swags = 1 + Math.floor(r() * 2);
-      const swagW = (w - 0.5) / swags;
+    // Restrained drooping fairy-light swags on select eaves
+    if (r() < 0.24) {
+      const swags = 1;
+      const swagW = (w - 0.6) / swags;
       const eaveY = GROUND_Y + h - 0.18;
       for (let sw = 0; sw < swags; sw++) {
-        const sx0 = x + 0.25 + sw * swagW;
-        const n = 5 + Math.floor(r() * 4);
+        const sx0 = x + 0.3 + sw * swagW;
+        const n = 4 + Math.floor(r() * 3);
         for (let k = 0; k < n; k++) {
-          if (r() < 0.16) continue; // natural dark gaps
+          if (r() < 0.22) continue; // natural dark gaps
           const t = (k + 0.3 + r() * 0.4) / n;
           const sag = Math.sin(t * Math.PI) * (0.28 + r() * 0.12);
           lights.push({
             p: [sx0 + t * swagW, eaveY - sag + (r() - 0.5) * 0.06, z + 0.20 + (r() - 0.5) * 0.08],
-            c: r() < 0.85 ? pickWarm() : pickJewel(),
-            i: bulbEnergy(0.62),
+            c: r() < 0.88 ? pickWarm() : pickJewel(),
+            i: bulbEnergy(0.50),
             r: 0.008,
             tw: r() < 0.45 ? r() : -1,
           });
@@ -234,153 +234,128 @@ export function createStreet({ seed = 23 } = {}) {
     x += w + 0.28;
   }
 
-  // ---- 4. Vintage Streetlamp Lanterns (voluptuous creamy golden orbs with seamless hot core!) ----
+  // ---- 4. Vintage Streetlamp Lanterns (voluptuous creamy golden orbs with warm core, never blown out!) ----
   for (const [lx, ly, lz, li] of LAMPS) {
-    // Large vintage frosted-glass lantern globe (physRadius 0.165m -> creamy soft glowing golden orb)
+    // Large vintage frosted-glass lantern globe (physRadius 0.22m -> noticeably larger creamy glowing orb)
     lights.push({
       p: [lx, ly + 0.12, lz],
-      c: [1.0, 0.44, 0.09],
-      i: 3.9 * li,
-      r: 0.165,
+      c: [1.0, 0.42, 0.08],
+      i: 2.35 * li,
+      r: 0.22,
       tw: -1,
+      keep: true,
     });
-    // Soft luminous inner mantle (r = 0.065 -> blends seamlessly into a single glowing incandescent orb!)
+    // Soft luminous inner mantle (r = 0.08 -> blends seamlessly into a single glowing incandescent orb!)
     lights.push({
       p: [lx, ly + 0.13, lz + 0.04],
-      c: [1.0, 0.78, 0.40],
-      i: 2.5 * li,
-      r: 0.065,
+      c: [1.0, 0.72, 0.32],
+      i: 1.20 * li,
+      r: 0.080,
       tw: -1,
+      keep: true,
     });
   }
 
-  // ---- 5. Organic Decorated Christmas Trees (scattered natural boughs, NOT ruler-straight rows!) ----
+  // ---- 5. Organic Decorated Christmas Trees (calm, jewel-like ornaments with dark pine gaps!) ----
   const addChristmasTree = (tx, tz, th, baseRad, bulbCount, multiColor) => {
-    const tm = makeStreetMat(lit(vec3(0.006, 0.018, 0.010), vec3(0, 0.25, 1).normalize()));
+    const tm = makeStreetMat(lit(vec3(0.005, 0.015, 0.009), vec3(0, 0.25, 1).normalize()));
     const cone = new THREE.Mesh(new THREE.ConeGeometry(baseRad, th, 14), tm);
     cone.position.set(tx, GROUND_Y + th / 2 + 0.28, tz);
     base.add(cone);
 
-    // Organic branch-cluster distribution: golden-angle spiral with heavy organic branch-bough jitter,
-    // varied radial depth inside foliage (deep bulbs dimmer, front tips brighter), and dark evergreen gaps!
+    // Organic branch-cluster distribution with real dark pine bough gaps so individual discs read clearly
     for (let k = 0; k < bulbCount; k++) {
-      // Slightly denser near middle/lower boughs, tapering cleanly toward the crown
-      const uRaw = Math.pow(r(), 0.86);
-      const u = Math.max(0.03, Math.min(0.96, uRaw));
-      // Camera-facing hemisphere with natural irregular angular clustering
-      const ang = (r() - 0.5) * Math.PI * 1.18 + Math.sin(u * 14.0) * 0.25;
-      // Leave occasional organic dark foliage pockets for real contrast
-      if (Math.sin(ang * 3.1 + u * 9.5) > 0.78 && r() < 0.65) continue;
+      // Weight slightly more toward lower/mid boughs so the narrow top never clumps into a white blob
+      const uRaw = Math.pow(r(), 1.12);
+      const u = Math.max(0.04, Math.min(0.92, uRaw));
+      const ang = (r() - 0.5) * Math.PI * 1.15 + Math.sin(u * 13.0) * 0.22;
+      if (Math.sin(ang * 3.1 + u * 9.5) > 0.68 && r() < 0.72) continue;
 
-      const y = GROUND_Y + 0.52 + u * (th - 0.62) + (r() - 0.5) * 0.26;
-      const outerR = baseRad * (1 - u * 0.90) + 0.06;
-      // Some bulbs sit proudly on branch tips (depthFactor ~1.0), others tucked inside boughs (~0.70, dimmer!)
-      const tipFactor = 0.72 + r() * 0.34;
+      const y = GROUND_Y + 0.56 + u * (th - 0.72) + (r() - 0.5) * 0.24;
+      const outerR = baseRad * (1 - u * 0.88) + 0.08;
+      const tipFactor = 0.74 + r() * 0.30;
       const rad = outerR * tipFactor;
 
-      const useJewel = multiColor && r() < 0.22;
+      const useJewel = multiColor && r() < 0.28;
       const c = useJewel ? pickJewel() : pickWarm();
-      // Wide dynamic range: front tip bulbs shine luminously, tucked bulbs glow gently in deep color!
-      const intensity = bulbEnergy(0.82) * (0.42 + 0.90 * Math.pow(Math.max(0, tipFactor - 0.65) / 0.41, 1.15));
+      const intensity = bulbEnergy(0.62) * (0.40 + 0.78 * Math.pow(Math.max(0, tipFactor - 0.68) / 0.36, 1.15));
 
       lights.push({
         p: [tx + Math.sin(ang) * rad, y, tz + Math.cos(ang) * rad],
         c,
         i: intensity,
-        r: 0.007 + r() * 0.005,
+        r: 0.007 + r() * 0.006,
         tw: r() < 0.55 ? r() : -1,
       });
     }
 
-    // Glowing warm golden topper star (tight soft cluster)
-    const topY = GROUND_Y + th + 0.40;
-    lights.push({ p: [tx, topY, tz + 0.06], c: [1.0, 0.70, 0.25], i: 3.1, r: 0.034, tw: -1 });
-    lights.push({ p: [tx - 0.11, topY - 0.09, tz + 0.08], c: [1.0, 0.50, 0.11], i: 1.35, r: 0.010, tw: 0.25 });
-    lights.push({ p: [tx + 0.10, topY - 0.07, tz + 0.08], c: [1.0, 0.50, 0.11], i: 1.35, r: 0.010, tw: 0.72 });
+    // Glowing warm golden topper star (single gentle luminous star, no overlapping clump)
+    const topY = GROUND_Y + th + 0.42;
+    lights.push({ p: [tx, topY, tz + 0.06], c: [1.0, 0.64, 0.20], i: 1.85, r: 0.042, tw: -1, keep: true });
   };
 
-  // Hero Christmas tree right-of-center (dense warm gold + rich ruby/emerald jewel ornaments)
-  addChristmasTree(-3.4, -10.5, 5.4, 1.85, 155, true);
-  // Secondary distant warm-gold tree on left side of the square
-  addChristmasTree(-10.8, -15.2, 4.4, 1.45, 78, false);
+  // Hero Christmas tree right-of-center (restrained warm gold + rich ruby/emerald jewel ornaments)
+  addChristmasTree(-3.2, -11.4, 5.1, 1.78, 44, true);
+  // Subtle distant warm-gold tree far left (keeps the left mid-ground open and calm!)
+  addChristmasTree(-13.2, -19.2, 3.8, 1.25, 16, false);
 
-  // ---- 6. Graceful Diagonal Perspective Catenary String Lights (near 1.8m -> far 18m!) ----
-  // Sweeping across depth so nearer bulbs have visibly smaller tighter CoC + strong 3D camera parallax,
-  // while distant garlands saturate smoothly toward CoC_inf!
+  // ---- 6. Restrained Diagonal Perspective Catenary String Lights (varied depth & scale!) ----
   const catenaries = [
-    // Ultra-near outdoor balcony/eave warm fairy string (z = -1.7..-4.4m -> visibly smaller crisp bright discs!)
-    { a: [-0.25, 0.92, -1.75], b: [-4.2, 1.55, -5.2], n: 12, warmRatio: 0.95, sag: 0.42, gain: 0.95 },
-    // Near-mid sweeping diagonal festive swag
-    { a: [1.6, 1.75, -3.4], b: [-6.4, 2.35, -9.2], n: 16, warmRatio: 0.88, sag: 0.82, gain: 1.15 },
-    // Mid-street sweeping diagonal garland (warm gold + subtle ruby/emerald notes)
-    { a: [-1.1, 1.88, -6.4], b: [-11.4, 2.68, -13.8], n: 17, warmRatio: 0.76, sag: 1.05, gain: 1.05 },
-    // Higher distant warm canopy line receding down the avenue
-    { a: [3.2, 2.55, -8.5], b: [-8.6, 3.15, -17.2], n: 15, warmRatio: 0.92, sag: 0.95, gain: 0.92 },
-    // Lower Christmas-market garland softly threading the midground
-    { a: [-1.5, 0.05, -12.5], b: [-10.5, 0.40, -16.2], n: 14, warmRatio: 0.82, sag: 0.42, gain: 0.88 },
+    // Close outdoor eave warm fairy strand (z = -1.5..-4.2m -> noticeably smaller, crisper discs!)
+    { a: [-0.35, 0.78, -1.55], b: [-4.1, 1.48, -4.6], n: 7, warmRatio: 1.0, sag: 0.34, gain: 0.68 },
+    // Mid-street graceful diagonal garland sweeping high across the night sky
+    { a: [0.8, 2.15, -5.8], b: [-9.8, 2.70, -13.5], n: 9, warmRatio: 0.86, sag: 1.15, gain: 0.76 },
+    // Far receding lower avenue line
+    { a: [-2.2, 0.05, -14.0], b: [-11.8, 0.55, -19.5], n: 7, warmRatio: 0.90, sag: 0.50, gain: 0.56 },
   ];
 
   for (const cat of catenaries) {
     for (let k = 1; k < cat.n; k++) {
-      if (r() < 0.10) continue; // occasional natural dark gap
-      const t = (k + (r() - 0.5) * 0.28) / cat.n;
+      if (r() < 0.18) continue; // natural dark gaps
+      const t = (k + (r() - 0.5) * 0.42) / cat.n;
       const sag = Math.sin(t * Math.PI) * cat.sag;
       const isWarm = r() < cat.warmRatio;
       const c = isWarm ? pickWarm() : pickJewel();
-      const bx = cat.a[0] + (cat.b[0] - cat.a[0]) * t + (r() - 0.5) * 0.14;
-      const by = cat.a[1] + (cat.b[1] - cat.a[1]) * t - sag + (r() - 0.5) * 0.10;
-      const bz = cat.a[2] + (cat.b[2] - cat.a[2]) * t + (r() - 0.5) * 0.12;
+      const bx = cat.a[0] + (cat.b[0] - cat.a[0]) * t + (r() - 0.5) * 0.22;
+      const by = cat.a[1] + (cat.b[1] - cat.a[1]) * t - sag + (r() - 0.5) * 0.16;
+      const bz = cat.a[2] + (cat.b[2] - cat.a[2]) * t + (r() - 0.5) * 0.18;
 
       lights.push({
         p: [bx, by, bz],
         c,
-        i: bulbEnergy(0.76) * cat.gain,
-        r: 0.008,
+        i: bulbEnergy(0.62) * cat.gain,
+        r: 0.007,
         tw: r() < 0.45 ? r() : -1,
       });
-      // Delicate hanging icicle/pendant pair on select points
-      if (k % 5 === 0 && r() < 0.70) {
-        lights.push({
-          p: [bx + (r() - 0.5) * 0.08, by - 0.22 - r() * 0.12, bz],
-          c: pickWarm(),
-          i: bulbEnergy(0.55) * cat.gain,
-          r: 0.007,
-          tw: r(),
-        });
-      }
     }
   }
 
-  // ---- 7. Warm Glowing Christmas Market Chalets (textured amber interior pools, never flat cream slabs!) ----
+  // ---- 7. Subtle Warm Christmas Market Chalets (deep cozy amber pools, never blown-out slabs!) ----
   {
     const mkStallMat = (seedOff) => {
       const q = uv();
-      // Warm glowing interior lamp pool fading toward dark wooden edges & stall posts
-      const edgeVig = smoothstep(0.0, 0.22, q.x).mul(smoothstep(1.0, 0.78, q.x))
-        .mul(smoothstep(0.0, 0.25, q.y)).mul(smoothstep(1.0, 0.72, q.y));
+      const edgeVig = smoothstep(0.0, 0.26, q.x).mul(smoothstep(1.0, 0.74, q.x))
+        .mul(smoothstep(0.0, 0.30, q.y)).mul(smoothstep(1.0, 0.68, q.y));
       const post = smoothstep(0.05, 0.015, abs(q.x.sub(0.34))).max(smoothstep(0.05, 0.015, abs(q.x.sub(0.68))));
-      const lampSpot = exp(length(q.sub(vec2(0.50 + seedOff, 0.56))).mul(-3.6)).mul(1.85);
-      const col = vec3(1.0, 0.42, 0.08).mul(float(0.32).add(lampSpot)).mul(edgeVig).mul(float(1.0).sub(post.mul(0.75)));
+      const lampSpot = exp(length(q.sub(vec2(0.50 + seedOff, 0.56))).mul(-3.8)).mul(0.82);
+      const col = vec3(1.0, 0.36, 0.05).mul(float(0.16).add(lampSpot)).mul(edgeVig).mul(float(1.0).sub(post.mul(0.75)));
       return makeStreetMat(col);
     };
     const stalls = [
-      { x: -7.8, z: -14.2, w: 2.5, off: -0.08 },
-      { x: -12.6, z: -16.0, w: 2.6, off: 0.06 },
-      { x: 0.7, z: -13.6, w: 2.4, off: -0.04 },
+      { x: -8.6, z: -15.2, w: 2.3, off: -0.06 },
+      { x: 0.8, z: -14.2, w: 2.2, off: -0.04 },
     ];
     for (const s of stalls) {
-      const glowBox = new THREE.Mesh(new THREE.PlaneGeometry(s.w * 0.86, 1.25), mkStallMat(s.off));
-      glowBox.position.set(s.x, GROUND_Y + 1.18, s.z + 0.05);
+      const glowBox = new THREE.Mesh(new THREE.PlaneGeometry(s.w * 0.84, 1.15), mkStallMat(s.off));
+      glowBox.position.set(s.x, GROUND_Y + 1.14, s.z + 0.05);
       base.add(glowBox);
-      // Warm draped chalet bulbs (natural sagging garland + organic jitter so never a flat horizontal line!)
-      for (let k = 0; k < 5; k++) {
-        if (r() < 0.15) continue;
-        const u = (k + 0.4 + r() * 0.25) / 5 - 0.5;
-        const sag = (0.25 - u * u) * 1.1;
+      for (let k = 0; k < 3; k++) {
+        const u = (k + 0.5 + (r() - 0.5) * 0.2) / 3 - 0.5;
+        const sag = (0.25 - u * u) * 0.9;
         lights.push({
-          p: [s.x + u * s.w * 0.94 + (r() - 0.5) * 0.22, GROUND_Y + 2.02 - sag + (r() - 0.5) * 0.18, s.z + 0.35 + (r() - 0.5) * 0.20],
+          p: [s.x + u * s.w * 0.90 + (r() - 0.5) * 0.18, GROUND_Y + 1.96 - sag + (r() - 0.5) * 0.12, s.z + 0.35],
           c: pickWarm(),
-          i: bulbEnergy(0.75),
+          i: bulbEnergy(0.58),
           r: 0.008,
           tw: r() < 0.4 ? r() : -1,
         });
@@ -388,25 +363,25 @@ export function createStreet({ seed = 23 } = {}) {
     }
   }
 
-  // ---- 8. Deep Receding Avenue Bokeh Tapestry (z = -22m..-48m, dreamy translucent far orbs!) ----
-  for (let k = 0; k < 58; k++) {
+  // ---- 8. Sparse Receding Avenue Bokeh Depth (z = -22m..-48m, quiet dreamy far orbs!) ----
+  for (let k = 0; k < 24; k++) {
     const z = -22 - Math.pow(r(), 1.15) * 26;
     const xCenter = z * 0.50;
-    const xPos = xCenter + (r() - 0.5) * (15 + (-z) * 0.42);
-    const yPos = GROUND_Y + 0.40 + Math.pow(r(), 1.25) * 4.4;
+    const xPos = xCenter + (r() - 0.5) * (16 + (-z) * 0.45);
+    const yPos = GROUND_Y + 0.45 + Math.pow(r(), 1.25) * 4.2;
     const kind = r();
     let c, intensity, rad;
-    if (kind < 0.70) {
+    if (kind < 0.72) {
       c = pickWarm();
-      intensity = 0.18 + Math.pow(r(), 1.6) * 0.68;
+      intensity = 0.16 + Math.pow(r(), 1.6) * 0.52;
       rad = 0.012 + r() * 0.014;
-    } else if (kind < 0.88) {
+    } else if (kind < 0.90) {
       c = [1.0, 0.02, 0.01];
-      intensity = 0.25 + Math.pow(r(), 1.5) * 0.72;
-      rad = 0.016;
+      intensity = 0.22 + Math.pow(r(), 1.5) * 0.58;
+      rad = 0.015;
     } else {
       c = [0.06, 0.28, 1.0];
-      intensity = 0.20 + Math.pow(r(), 1.5) * 0.50;
+      intensity = 0.18 + Math.pow(r(), 1.5) * 0.40;
       rad = 0.014;
     }
     lights.push({

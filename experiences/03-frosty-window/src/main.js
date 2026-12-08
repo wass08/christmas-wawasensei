@@ -78,8 +78,6 @@ camera.lookAt(rig.target);
 // ---------------------------------------------------------------------------
 const FULL = q.get('frost') !== 'edge';   // default: fully frosted pane; ?frost=edge = frosted frame only
 const { GW, GH, params: frostParams } = frostSetup({ isMobile, layout, regionW, regionH, full: FULL });
-if (q.has('fs')) frostParams.fullSeeds = +q.get('fs');
-if (q.has('fsc')) frostParams.fullScale = +q.get('fsc');
 const frost = createFrost(renderer, { W: GW, H: GH, seed: +(q.get('seed') ?? 13), params: frostParams });
 frost.init();
 
@@ -96,6 +94,7 @@ const preBlurRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, dept
 const blurRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 const streetRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 const diffRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+const wideDiffRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 
 const baseCoc = +(q.get('coc') ?? 0.031);
 const cocForAspect = (a) => baseCoc * (a < 1 ? Math.min(1, a * 0.62 + 0.36) : 1.0);
@@ -119,8 +118,15 @@ blurQuad.material.fragmentNode = bokehGather(
 const diffQuad = new THREE.QuadMesh(new THREE.MeshBasicNodeMaterial());
 diffQuad.material.colorNode = discBlur(
   streetRT.texture,
-  vec2(uCoc.mul(2.1).div(uAspect), uCoc.mul(2.1)),
-  isMobile ? 24 : 40,
+  vec2(uCoc.mul(1.55).div(uAspect), uCoc.mul(1.55)),
+  isMobile ? 20 : 32,
+);
+
+const wideDiffQuad = new THREE.QuadMesh(new THREE.MeshBasicNodeMaterial());
+wideDiffQuad.material.colorNode = discBlur(
+  diffRT.texture,
+  vec2(uCoc.mul(3.4).div(uAspect), uCoc.mul(3.4)),
+  isMobile ? 16 : 24,
 );
 
 const comp = new THREE.Scene();
@@ -138,21 +144,23 @@ const comp = new THREE.Scene();
   const bu = {
     coc: uCoc,
     aspect: uAspect,
-    gain: uniform(+(q.get('bk') ?? 0.4)),
+    gain: uniform(+(q.get('bk') ?? 0.44)),
     focusDist: uFocusDist,
     tanHalfFov: uTanHalfFov,
     resY: uStreetResY,
   };
-  // ?lights=0..1 thins the point lights (deterministic per light)
-  const keep = +(q.get('lights') ?? 0.6);
-  const thinned = street.lights.filter((l, i) => ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 < keep || l.keep);
+  // ?lights=0..1 optionally thins the curated point lights (deterministic per light)
+  const keep = +(q.get('lights') ?? 1.0);
+  const thinned = keep >= 0.999
+    ? street.lights
+    : street.lights.filter((l, i) => ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 < keep || l.keep);
   comp.add(createBokeh(thinned, bu, { baseTex: baseRT.texture }));
   const dynBokeh = createBokeh(street.dynamicLights, bu, { baseTex: baseRT.texture });
   street.setDynamicMesh(dynBokeh);
   comp.add(dynBokeh);
   comp.add(createBokeh(
-    snowLights(isMobile ? 90 : 180),
-    { ...bu, gain: uniform(0.85) },
+    snowLights(isMobile ? 65 : 120),
+    { ...bu, gain: uniform(0.72) },
     { snow: true, baseTex: baseRT.texture },
   ));
 }
@@ -170,7 +178,8 @@ function resizeTargets() {
   const sh = isMobile ? Math.ceil(h * 0.65) : h;
   streetRT.setSize(sw, sh);
   uStreetResY.value = sh;
-  diffRT.setSize(Math.ceil(w / 8), Math.ceil(h / 8));
+  diffRT.setSize(Math.ceil(w / 4), Math.ceil(h / 4));
+  wideDiffRT.setSize(Math.ceil(w / 12), Math.ceil(h / 12));
 }
 resizeTargets();
 
@@ -220,6 +229,7 @@ const glassMat = createGlassMaterial({
   frost,
   streetTex: streetRT.texture,
   diffuseTex: diffRT.texture,
+  wideDiffTex: wideDiffRT.texture,
   layout,
   u: {
     room: uRoom,
@@ -373,12 +383,15 @@ addEventListener('resize', () => {
 // Pre-roll: sweeping fern frost grows from the cold sash edges before frame 0
 // ---------------------------------------------------------------------------
 const tPre0 = performance.now();
-const PRE = +(q.get('pre') ?? (isMobile ? 2000 : 2800));
-for (let k = 0; k < PRE; k += 20) {
-  frost.step(Math.min(20, PRE - k));
-  frost.env(0.18, k * 0.002);
-  if (k % 200 === 0) await new Promise((r) => setTimeout(r, 0));
+const defaultPre = FULL ? (isMobile ? 2400 : 3300) : (isMobile ? 2000 : 2800);
+const PRE = +(q.get('pre') ?? defaultPre);
+for (let k = 0; k < PRE; k += 60) {
+  frost.step(Math.min(60, PRE - k));
+  frost.env(0.54, k * 0.002);
+  if (k % 600 === 0) await new Promise((r) => setTimeout(r, 0));
 }
+frost.u.cool.value = 0.44;
+frost.u.tau.value = 1.32e-4;
 frost.u.teqDry.value = +(q.get('teqLive') ?? 0.85);
 frost.u.thickRate.value = +(q.get('thick') ?? 0.010);
 frost.u.dryGate.value = +(q.get('gate') ?? 0.0); // live: frost regrows only where wet or fogged
@@ -458,12 +471,15 @@ function frameStep() {
   renderer.render(comp, camera);
   renderer.setRenderTarget(diffRT);
   diffQuad.render(renderer);
+  renderer.setRenderTarget(wideDiffRT);
+  wideDiffQuad.render(renderer);
   renderer.setRenderTarget(null);
 
   pipeline.render();
 }
 
 renderer.setAnimationLoop(frameStep);
+await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 document.body.classList.add('ready');
 app.dataset.ready = 'true';
 if (import.meta.env.DEV) window.__fw = { renderer, camera, frost, layout, input, street, THREE };
