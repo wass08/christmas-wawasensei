@@ -1,60 +1,190 @@
-// Photographic f/1.4-f/1.8 lens out-of-focus rendering for the winter night street:
-//  - discBlur(): golden-angle disc gather with highlight-preserving energy weighting
-//  - bokeh sprites: physically varied CoC by depth & bulb size, spherical-aberration bright rim,
-//    concentric onion-ring bokeh texture, swirly cat's-eye optical vignetting toward frame corners,
-//    and longitudinal chromatic edge fringe.
+// Physically-based full-frame 50mm f/1.4 optical bokeh & DoF system (WebGPU TSL):
+//  - Unified thin-lens Circle of Confusion CoC(z) = CoC_inf * |1 - focusDist / z| shared
+//    between the HDR street gather and instanced point-light bokeh sprites.
+//  - Depth-encoded RGBA16F street buffer (alpha = viewZ / (viewZ + DEPTH_SCALE)) for
+//    bleed-free depth-aware bokeh gather AND soft out-of-focus foreground occlusion of sprites.
+//  - Cat's-eye mechanical vignetting (swirl toward frame corners), finite bulb convolution
+//    (crisp edges for mini fairy bulbs, creamy soft penumbra for large lamp globes),
+//    spherical-aberration soap-bubble rim, subtle aspherical onion rings, pupil micro-dust,
+//    and per-channel longitudinal chromatic aberration (LoCA) edge dispersion.
 import * as THREE from 'three/webgpu';
 import {
-  Fn, Loop, vec2, vec3, vec4, float, uv, texture, cos, sin, sqrt, length, smoothstep,
-  mix, max, clamp, fract, instancedBufferAttribute, cameraProjectionMatrix, cameraViewMatrix,
-  positionGeometry, varying, time, dot, select, pow,
+  Fn, Loop, vec2, vec3, vec4, float, uv, screenUV, texture, cos, sin, sqrt, length, smoothstep,
+  mix, max, min, clamp, fract, instancedBufferAttribute, cameraProjectionMatrix, cameraViewMatrix,
+  positionGeometry, varying, time, select, abs, mx_noise_float,
 } from 'three/tsl';
 
-export const FOCUS_M = 0.55; // focus plane sits on the frosted window pane (~0.55 m)
+export const FOCUS_M = 0.55;      // focus plane on the frosted window pane (~0.55 m)
+export const DEPTH_SCALE = 4.5;   // hyperbolic depth encoding scale (high precision 0.5m..50m)
 
-/** Golden-angle disc gather of `tex` (THREE.Texture) with radius `rad` (vec2 uv units). */
-export function discBlur(tex, rad, taps = 64) {
+/** Encode positive linear camera distance (meters) into [0, 1] for RGBA16F alpha channel. */
+export const encodeDepth = (viewZ) => {
+  const z = max(viewZ, 0.05);
+  return clamp(z.div(z.add(DEPTH_SCALE)), 0.0, 0.996);
+};
+
+/** Decode linear camera distance (meters) from [0, 1] alpha channel. */
+export const decodeDepth = (enc) => {
+  const e = clamp(enc, 0.0, 0.996);
+  return e.mul(DEPTH_SCALE).div(max(float(1.0).sub(e), 0.004));
+};
+
+/** Normalized thin-lens Circle of Confusion (0 at focus plane -> 1 at infinity). */
+export const thinLensCoC = (viewZ, focusM = FOCUS_M) => {
+  const z = max(viewZ, 0.08);
+  return clamp(abs(float(1.0).sub(float(focusM).div(z))), 0.015, 1.0);
+};
+
+/**
+ * Depth-preserving 3x3 tent pre-filter for half-res HDR street buffer.
+ * Softens 2px sub-tap footprints so the circular bokeh gather is 100% free of tap stippling
+ * while preserving sharp depth in alpha for crisp foreground/background separation.
+ */
+export function preBlurStreet(baseTex, texelSize) {
+  return Fn(() => {
+    const st = uv();
+    const c0 = texture(baseTex, st);
+    const z0 = decodeDepth(c0.a);
+    const acc = c0.rgb.mul(4.0).toVar();
+    const wSum = float(4.0).toVar();
+
+    const offsets = [
+      [-1, -1, 1], [0, -1, 2], [1, -1, 1],
+      [-1,  0, 2],             [1,  0, 2],
+      [-1,  1, 1], [0,  1, 2], [1,  1, 1],
+    ];
+    for (const [ox, oy, kw] of offsets) {
+      const s = texture(baseTex, st.add(vec2(ox, oy).mul(texelSize).mul(1.35)));
+      const zs = decodeDepth(s.a);
+      // Only blend samples at similar depth so near exterior sill doesn't bleed into far street
+      const depthOk = smoothstep(1.8, 0.25, abs(zs.sub(z0)).div(max(min(z0, zs), 0.6)));
+      const w = float(kw).mul(depthOk);
+      acc.addAssign(s.rgb.mul(w));
+      wSum.addAssign(w);
+    }
+    return vec4(acc.div(wSum), c0.a);
+  })();
+}
+
+/**
+ * Physically-based Cat's-Eye Circular Aperture Bokeh Gather on the HDR street buffer.
+ *  - Uses the exact same CoC(z) and corner cat's-eye vignetting as the point-light sprites.
+ *  - Bright HDR areas (shopfronts, lit windows, lamp reflections) take on true circular/cat's-eye
+ *    aperture bokeh shapes with a subtle soap-bubble rim instead of flat Gaussian smears.
+ */
+export function bokehGather(preTex, { coc, aspect, focusDist }, taps = 80) {
+  return Fn(() => {
+    const st = uv();
+    const center = texture(preTex, st);
+    const z0 = decodeDepth(center.a);
+    const coc0 = thinLensCoC(z0, focusDist);
+
+    // Cat's-eye optical vignetting ellipse matching point-light bokeh sprites
+    const ndc = st.mul(2.0).sub(1.0);
+    const sc = ndc.mul(vec2(aspect.mul(0.62), 1.0));
+    const radLen = length(sc);
+    const vigAmt = smoothstep(0.12, 1.20, radLen).mul(0.42);
+    const dir = sc.div(max(radLen, 0.0001));
+    const perp = vec2(dir.y.negate(), dir.x);
+    const axisScale = float(1.0).sub(vigAmt.mul(0.46));
+    const perpScale = sqrt(max(float(1.0).sub(vigAmt.mul(vigAmt).mul(0.24)), 0.55));
+    const shiftVec = dir.mul(vigAmt.mul(-0.46));
+
+    const maxRad = vec2(coc.div(aspect), coc);
+    const acc = vec3(0.0).toVar();
+    const wSum = float(0.0001).toVar();
+
+    // Near-focused foreground (e.g. exterior windowsill) should not receive background bleed
+    const isNearFg = smoothstep(0.42, 0.18, coc0);
+
+    Loop(taps, ({ i }) => {
+      const fi = float(i).add(0.5);
+      const ang = fi.mul(2.39996323);
+      const r = sqrt(fi.div(float(taps)));
+      const p = vec2(cos(ang), sin(ang)).mul(r);
+
+      // Warp unit disc into cat's-eye aperture so 100% of taps do useful work
+      const pAlong = p.x.mul(dir.x).add(p.y.mul(dir.y));
+      const pPerp = p.x.mul(perp.x).add(p.y.mul(perp.y));
+      const pCat = dir.mul(pAlong.mul(axisScale)).add(perp.mul(pPerp.mul(perpScale))).add(shiftVec);
+
+      const tapUV = clamp(st.add(pCat.mul(maxRad)), vec2(0.001), vec2(0.999));
+      const s = texture(preTex, tapUV);
+      const zS = decodeDepth(s.a);
+      const cocS = thinLensCoC(zS, focusDist);
+
+      // Scatter-as-gather validity: sample at distance r contributes if its CoC reaches center
+      const cocReach = smoothstep(r.sub(0.12), r.add(0.08), cocS);
+      // Block far background samples from bleeding onto the near-focused exterior windowsill
+      const bgBehindNear = smoothstep(0.4, 1.5, zS.sub(z0)).mul(isNearFg);
+      const fgMask = float(1.0).sub(bgBehindNear);
+
+      // Subtle spherical-aberration aperture rim weight so bright windows get crisp bokeh shapes
+      const rimW = float(0.86).add(smoothstep(0.55, 0.94, r).mul(0.28));
+      const w = cocReach.mul(fgMask).mul(rimW);
+
+      acc.addAssign(s.rgb.mul(w));
+      wSum.addAssign(w);
+    });
+
+    const blurred = acc.div(wSum);
+    // Keep near-focused foreground crisp by blending gently toward center sample when coc0 is tiny
+    const sharpMix = smoothstep(0.22, 0.06, coc0);
+    return vec4(mix(blurred, center.rgb, sharpMix), center.a);
+  })();
+}
+
+/** Fast golden-angle disc blur for frost subsurface diffuse backlight (`diffRT`). */
+export function discBlur(tex, rad, taps = 44) {
   return Fn(() => {
     const acc = vec3(0).toVar();
     const st = uv();
     Loop(taps, ({ i }) => {
       const fi = float(i).add(0.5);
       const a = fi.mul(2.39996323);
-      const r = sqrt(fi.div(taps));
-      acc.addAssign(texture(tex, st.add(vec2(cos(a), sin(a)).mul(r).mul(rad))).rgb);
+      const r = sqrt(fi.div(float(taps)));
+      acc.addAssign(texture(tex, clamp(st.add(vec2(cos(a), sin(a)).mul(r).mul(rad)), vec2(0.001), vec2(0.999))).rgb);
     });
-    return vec4(acc.div(taps), 1);
+    return vec4(acc.div(float(taps)), 1);
   })();
 }
 
-// Thin-lens circle of confusion as a function of view-space depth d (focus at FOCUS_M).
-// Smoothly grows from tiny near the glass (d ~ 0.8m) to large at mid/far distance,
-// while slight depth-size decay keeps very distant town lights smaller and atmospheric.
-const cocAt = (d) => {
-  const defocus = clamp(float(1 / FOCUS_M).sub(float(1).div(max(d, 0.65))).mul(FOCUS_M), 0.10, 1.0);
-  const farSoft = mix(float(1.0), float(0.62), smoothstep(10.0, 36.0, d));
-  return defocus.mul(farSoft);
+// Smooth maximum for clean optical cat's-eye corner intersections
+const smax = (a, b, k) => {
+  const h = max(float(k).sub(abs(a.sub(b))), 0.0).div(float(k));
+  return max(a, b).add(h.mul(h).mul(float(k).mul(0.25)));
 };
 
 /**
- * Photographic Bokeh sprites.
- * lights: [{ p:[x,y,z], c:[r,g,b], i:intensity, s?:sizeScale, tw?:phase (<0 steady) }]
- * u: { coc (fraction of screen height, radius), aspect, gain }
+ * Physically-based HDR Bokeh Sprites integrated with the exact same thin-lens optics.
+ *
+ * lights: [{
+ *   p: [x, y, z],    // world position (meters)
+ *   c: [r, g, b],    // rich linear chromaticity
+ *   i: intensity,    // HDR luminous intensity (1.0 = standard fairy bulb, 4..9 = bright lamp)
+ *   r?: physRadius,  // physical light-source radius in meters (default 0.008m mini bulb)
+ *   tw?: phase,      // <0 steady, >=0 organic twinkle seed
+ * }]
+ * u: { coc, aspect, gain, focusDist, tanHalfFov, resY, time }
+ * baseTex: depth-encoded street render target texture for real foreground silhouette occlusion
  */
-export function createBokeh(lights, u, { snow = false } = {}) {
+export function createBokeh(lights, u, { snow = false, baseTex = null } = {}) {
   const n = lights.length;
   const pa = new Float32Array(n * 4);
   const ca = new Float32Array(n * 4);
-  const sa = new Float32Array(n * 2); // x = sizeScale, y = random seed
+  const sa = new Float32Array(n * 2); // x = physical radius (m), y = random seed
+
   lights.forEach((l, k) => {
     pa.set([...l.p, l.tw ?? -1], k * 4);
     ca.set([...l.c, l.i], k * 4);
-    sa.set([l.s ?? 1.0, ((k * 0.6180339) % 1)], k * 2);
+    sa.set([l.r ?? (snow ? 0.006 : 0.008), ((k * 0.6180339887) % 1)], k * 2);
   });
 
-  const iP = instancedBufferAttribute(new THREE.InstancedBufferAttribute(pa, 4));
+  const posAttr = new THREE.InstancedBufferAttribute(pa, 4);
+  const iP = instancedBufferAttribute(posAttr);
   const iC = instancedBufferAttribute(new THREE.InstancedBufferAttribute(ca, 4));
   const iS = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sa, 2));
+
   const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthTest: false,
@@ -64,92 +194,199 @@ export function createBokeh(lights, u, { snow = false } = {}) {
 
   const worldPos = Fn(() => {
     if (!snow) return iP.xyz;
-    // Layered falling snow drifting gently in winter air
+    // Gently drifting snow flakes in 3D space outside the window
     const ph = iP.w;
-    const speed = float(0.032).add(ph.mul(0.026));
-    const y = fract(ph.mul(7.31).sub(time.mul(speed))).mul(7.5).sub(2.4);
-    const sway = sin(time.mul(float(0.35).add(ph.mul(0.3))).add(ph.mul(41.0))).mul(0.28);
+    const speed = float(0.028).add(ph.mul(0.024));
+    const y = fract(ph.mul(7.31).sub(time.mul(speed))).mul(7.2).sub(2.4);
+    const sway = sin(time.mul(float(0.32).add(ph.mul(0.28))).add(ph.mul(41.0))).mul(0.26);
     const x = iP.x.add(sway);
     return vec3(x, y, iP.z);
   });
 
   const vCenter = varying(vec2(0), 'vBokehCenter');
-  const vScale = varying(float(1), 'vBokehScale');
-  const vDepth = varying(float(1), 'vBokehDepth');
+  const vTotalR = varying(float(0.03), 'vBokehTotalR');
+  const vSrcFrac = varying(float(0.05), 'vBokehSrcFrac');
+  const vDepth = varying(float(10.0), 'vBokehDepth');
+  const vCocNorm = varying(float(1.0), 'vBokehCocNorm');
 
   mat.vertexNode = Fn(() => {
     const wp = worldPos();
-    const clip = cameraProjectionMatrix.mul(cameraViewMatrix).mul(vec4(wp, 1));
-    const coc = cocAt(clip.w).mul(u.coc).mul(iS.x);
+    const clip = cameraProjectionMatrix.mul(cameraViewMatrix).mul(vec4(wp, 1.0));
+    const viewZ = max(clip.w, 0.08);
+
+    // Exact thin-lens CoC (screen-height radius fraction)
+    const cocNorm = thinLensCoC(viewZ, u.focusDist);
+    const cocScreen = cocNorm.mul(u.coc);
+
+    // Finite physical light source angular radius on screen (convolves with lens CoC)
+    const srcScreen = iS.x.div(viewZ.mul(u.tanHalfFov).mul(2.0));
+    const totalR = cocScreen.add(srcScreen);
+
     vCenter.assign(clip.xy.div(max(clip.w, 0.001)));
-    vScale.assign(coc);
-    vDepth.assign(clip.w);
-    const off = positionGeometry.xy.mul(2).mul(vec2(float(1).div(u.aspect), 1)).mul(coc).mul(2);
+    vTotalR.assign(totalR);
+    vSrcFrac.assign(clamp(srcScreen.mul(1.85).div(max(totalR, 0.0005)), 0.0, 0.72));
+    vDepth.assign(viewZ);
+    vCocNorm.assign(cocNorm);
+
+    // Pad quad slightly (1.08x) so LoCA dispersion & AA never clip on quad edges
+    const quadRad = totalR.mul(1.08);
+    // PlaneGeometry(1,1) has positionGeometry.xy in [-0.5, 0.5]; in NDC screen height is 2.0,
+    // so radius totalR (fraction of screen height) corresponds to NDC half-extent 2*totalR.
+    const off = positionGeometry.xy.mul(4.0).mul(vec2(float(1.0).div(u.aspect), 1.0)).mul(quadRad);
     return vec4(clip.xy.add(off.mul(clip.w)), clip.z, clip.w);
   })();
 
   mat.colorNode = Fn(() => {
-    const q = uv().mul(2).sub(1);
-    const r = length(q);
+    // q spans [-1.08, 1.08] across the padded quad; unit disc sits at |q| = 1.0
+    const q = uv().mul(2.0).sub(1.0).mul(1.08);
+    const r1 = length(q);
 
-    // Authentic cat's-eye / swirly mechanical vignetting toward frame corners
-    const sc = vCenter.mul(vec2(u.aspect.mul(0.78), 1.0));
+    // ---- 1. True Cat's-Eye Mechanical Vignetting (swirl toward frame corners) ----
+    const sc = vCenter.mul(vec2(u.aspect.mul(0.64), 1.0));
     const radLen = length(sc);
-    const shift = sc.mul(radLen).mul(0.44);
+    const vigAmt = smoothstep(0.14, 1.15, radLen).mul(0.54);
+    const shift = sc.div(max(radLen, 0.0001)).mul(vigAmt);
     const r2 = length(q.add(shift));
+    const rEff = smax(r1, r2, 0.048);
 
-    // Screen-space aware silky-smooth optical edge (no harsh sticker rim or pixel stepping)
-    const minAA = float(snow ? 0.32 : 0.135);
-    const aa = max(minAA, float(0.0036).div(max(vScale, 0.002)));
-    const disc = smoothstep(1.0, float(1).sub(aa), r).mul(smoothstep(1.0, float(1).sub(aa), r2));
+    // ---- 2. Razor-Crisp 1080p AA + Physical Finite-Bulb Convolution Penumbra ----
+    const radPx = max(vTotalR.mul(u.resY), 1.0);
+    const pxAA = float(2.2).div(radPx);
+    const baseAA = snow
+      ? clamp(float(0.55).add(vCocNorm.mul(0.22)), 0.45, 0.80)
+      : max(max(pxAA, float(0.028)), vSrcFrac);
 
-    // Spherical aberration bright outer ring + soft luminous center (reads as real glowing glass bulbs)
-    const rim = float(0.80).add(smoothstep(0.55, 0.92, r).mul(0.38)).sub(smoothstep(0.92, 1.0, r).mul(0.28));
-    const coreGlow = float(1.0).add(smoothstep(0.55, 0.0, r).mul(snow ? 0.0 : 0.18));
-    const seed = iS.y.add(iC.x.mul(2.7));
-    const onion = float(1.0).add(sin(r.mul(26.0).add(seed.mul(19.0))).mul(snow ? 0.0 : 0.032));
+    // ---- 3. Longitudinal Chromatic Aberration (LoCA) — True Per-Channel Edge ----
+    // Behind focus, fast primes exhibit a delicate emerald-cyan outer edge & warm inner shift.
+    const pointness = snow ? float(0.0) : smoothstep(0.40, 0.05, vSrcFrac);
+    const caShift = float(0.011).mul(pointness);
+    const mR = smoothstep(1.0, float(1.0).sub(baseAA), rEff.mul(float(1.0).add(caShift.mul(1.10))));
+    const mG = smoothstep(1.0, float(1.0).sub(baseAA), rEff.mul(float(1.0).sub(caShift.mul(0.65))));
+    const mB = smoothstep(1.0, float(1.0).sub(baseAA), rEff.mul(float(1.0).add(caShift.mul(0.25))));
+    const discRGB = vec3(mR, mG, mB);
 
-    const tw = select(
-      iP.w.lessThan(0),
-      float(1),
-      sin(time.mul(float(1.2).add(iP.w.mul(1.8))).add(iP.w.mul(37.0))).mul(0.16).add(0.88),
+    // ---- 4. Optical Pupil Profile: Soap-Bubble Rim, Onion Rings & Micro-Dust ----
+    const seed = iS.y;
+    // Spherical aberration subtle soap-bubble outer bevel (follows BOTH cat's-eye edges!)
+    const soapProfile = float(0.86)
+      .add(smoothstep(0.56, 0.91, rEff).mul(0.28))
+      .sub(smoothstep(0.93, 1.0, rEff).mul(0.10));
+    // Soft large globes (streetlamps) & snow are lushly center-weighted
+    const softProfile = float(0.50).add(smoothstep(0.96, 0.0, r1).mul(0.76));
+    const pupilProfile = snow ? softProfile : mix(softProfile, soapProfile, pointness);
+
+    // Faint concentric aspherical onion-ring micro-texture (~5% on crisp point bulbs)
+    const onionMask = smoothstep(0.10, 0.44, r1).mul(smoothstep(1.0, 0.84, r1)).mul(pointness);
+    const onion = float(1.0).add(
+      sin(r1.mul(32.0).add(seed.mul(6.283))).mul(0.044)
+        .add(sin(r1.mul(63.0).add(seed.mul(19.1))).mul(0.022))
+        .mul(onionMask),
     );
 
-    const spread = float(1.0).div(vScale.mul(vScale).mul(240.0).add(0.45));
-    const col = iC.rgb.mul(iC.w).mul(u.gain).mul(snow ? 1.0 : tw).mul(spread);
+    // Subtle real-lens glass mottling & tiny pupil dust specks (anchored in pupil space q)
+    const dustCoord = q.mul(3.4).add(vCenter.mul(0.22));
+    const mottle = mx_noise_float(vec3(dustCoord, 1.3)).mul(0.075)
+      .add(mx_noise_float(vec3(q.mul(8.5).add(vCenter.mul(0.12)), 4.7)).mul(0.035));
+    // Two whisper-faint lens element dust motes (identical pupil position across discs = real glass!)
+    const dSpeck1 = smoothstep(0.11, 0.03, length(q.sub(vec2(0.26, -0.21)))).mul(0.105);
+    const dSpeck2 = smoothstep(0.08, 0.02, length(q.sub(vec2(-0.34, 0.19)))).mul(0.085);
+    const dustFactor = float(1.0).add(mottle.mul(pointness)).sub(dSpeck1.add(dSpeck2).mul(pointness));
 
-    // Subtle longitudinal chromatic aberration fringe at disc boundary
-    const fr = smoothstep(0.82, 0.99, r).mul(snow ? 0.02 : 0.10);
-    const caTint = vec3(float(1).add(fr.mul(1.0)), float(1).sub(fr.mul(0.75)), float(1).add(fr.mul(0.85)));
+    // ---- 5. Subtle Organic Bulb Twinkle (scintillation / filament shimmer) ----
+    const tw = select(
+      iP.w.lessThan(0.0),
+      float(1.0),
+      sin(time.mul(float(1.2).add(iP.w.mul(2.0))).add(iP.w.mul(47.0))).mul(0.10)
+        .add(sin(time.mul(float(3.2).add(iP.w.mul(2.5))).add(iP.w.mul(19.0))).mul(0.045))
+        .add(0.93),
+    );
 
-    const out = col.mul(disc).mul(rim).mul(coreGlow).mul(onion).mul(caTint);
-    return vec4(out, disc);
+    // ---- 6. Energy Conservation + HDR Core + Mechanical Vignetting Falloff ----
+    // Smaller CoC concentrates the same bulb's energy into a brighter disc!
+    const areaBoost = clamp(u.coc.mul(u.coc).div(max(vTotalR.mul(vTotalR), 0.00012)), 0.20, 3.8);
+    // Gentle optical cos^4 vignetting toward extreme corners
+    const cornerDim = float(1.0).sub(vigAmt.mul(0.30));
+    // Bright HDR bulbs & lamps have a luminous hot interior so tone-mapping rolls the core to warm white
+    // while keeping deeply saturated color around the disc edge!
+    const hotCore = float(1.0).add(
+      smoothstep(0.82, 0.0, r1).mul(smoothstep(0.95, 3.6, iC.w)).mul(snow ? 0.0 : 0.65),
+    );
+
+    // ---- 7. Soft Out-of-Focus Foreground Occlusion (9-tap circular optical kernel) ----
+    let occVis = float(1.0);
+    if (baseTex) {
+      // Sample around screenUV at the occluder's own optical CoC radius so out-of-focus foreground
+      // silhouettes (passer-by, dark tree body) clip background bokeh softly with ZERO straight creases!
+      const cDepth = decodeDepth(texture(baseTex, screenUV).a);
+      const occCoc = thinLensCoC(cDepth, u.focusDist);
+      const tapR = vec2(occCoc.mul(u.coc).mul(0.85).div(u.aspect), occCoc.mul(u.coc).mul(0.85));
+
+      const visAt = (uvOff) => {
+        const d = decodeDepth(texture(baseTex, clamp(screenUV.add(uvOff), vec2(0.001), vec2(0.999))).a);
+        return float(1.0).sub(smoothstep(1.1, 3.2, vDepth.sub(d)));
+      };
+      const v0 = visAt(vec2(0.0, 0.0));
+      const v1 = visAt(vec2(tapR.x, 0.0));
+      const v2 = visAt(vec2(tapR.x.negate(), 0.0));
+      const v3 = visAt(vec2(0.0, tapR.y));
+      const v4 = visAt(vec2(0.0, tapR.y.negate()));
+      const dxy = tapR.mul(0.7071);
+      const v5 = visAt(vec2(dxy.x, dxy.y));
+      const v6 = visAt(vec2(dxy.x.negate(), dxy.y));
+      const v7 = visAt(vec2(dxy.x, dxy.y.negate()));
+      const v8 = visAt(vec2(dxy.x.negate(), dxy.y.negate()));
+      const avgVis = v0.mul(0.20).add(v1.add(v2).add(v3).add(v4).add(v5).add(v6).add(v7).add(v8).mul(0.10));
+      occVis = avgVis.mul(0.84).add(0.16);
+    }
+
+    const energy = iC.w.mul(u.gain).mul(snow ? 1.0 : tw).mul(areaBoost).mul(cornerDim).mul(hotCore).mul(occVis);
+    const out = iC.rgb.mul(energy).mul(discRGB).mul(pupilProfile).mul(onion).mul(dustFactor);
+    return vec4(max(out, vec3(0.0)), 1.0);
   })();
 
   const geo = new THREE.PlaneGeometry(1, 1);
   const mesh = new THREE.InstancedMesh(geo, mat, n);
   mesh.frustumCulled = false;
+  mesh.userData.posAttr = posAttr;
   return mesh;
 }
 
-/** Multi-depth falling snow outside: near crisp flakes near the pane + mid/far lamp-lit bokeh snow. */
-export function snowLights(n = 280, seed = 5) {
+/**
+ * Multi-depth falling winter snow outside the window:
+ *  - Soft ghostly flakes close to the glass (large faint translucent discs with warm/cool catch)
+ *  - Subtle mid-air snow drifting through golden streetlamp pools
+ */
+export function snowLights(n = 180, seed = 5) {
   let a = seed;
   const r = () => ((a = (a * 1664525 + 1013904223) >>> 0) / 4294967296);
   const out = [];
   for (let k = 0; k < n; k++) {
-    // 25% close to the window (z = -0.8..-2.2m, smaller crisp flakes), 75% mid-distance drifting snow
-    const near = k < n * 0.22;
-    const z = near ? (-0.9 - r() * 1.6) : (-2.5 - Math.pow(r(), 1.5) * 11.5);
-    // Center X distribution along the oblique camera sightline (x ≈ -0.45 * -z)
-    const xCenter = z * 0.45;
-    const spreadX = 2.8 + (-z) * 1.4;
+    const layer = r();
+    // 18% very close foreground flakes (in front of or just behind focus -> big soft dreamy discs)
+    // 32% near-mid (1.2..3.2m), 50% mid-street (3.2..11m)
+    let z, i, rad;
+    if (layer < 0.24) {
+      // Very close drifting snowflakes just outside the pane -> large ghostly faint translucent discs!
+      z = -1.05 - r() * 1.25;
+      i = 0.022 + r() * 0.028;
+      rad = 0.028 + r() * 0.024;
+    } else if (layer < 0.56) {
+      z = -2.3 - r() * 2.8;
+      i = 0.015 + r() * 0.020;
+      rad = 0.018 + r() * 0.018;
+    } else {
+      z = -5.1 - Math.pow(r(), 1.3) * 8.0;
+      i = 0.008 + r() * 0.014;
+      rad = 0.012 + r() * 0.014;
+    }
+    // Center X along the oblique camera sightline (x ≈ 0.50 * z)
+    const xCenter = z * 0.50;
+    const spreadX = 1.6 + (-z) * 1.35;
     const x = xCenter + (r() - 0.5) * spreadX;
-    const warmCatch = r() < 0.30; // some flakes drift through a warm streetlamp pool!
-    const c = warmCatch ? [0.95, 0.76, 0.52] : [0.64, 0.76, 0.96];
-    const i = near ? (0.028 + r() * 0.032) : (0.008 + r() * 0.018);
-    const s = near ? (0.34 + r() * 0.28) : (0.38 + r() * 0.44);
-    out.push({ p: [x, 0, z], c, i, s, tw: r() });
+    // Flakes near warm streetlamps catch golden amber light; others catch cool moonlit blue
+    const warmCatch = r() < 0.55;
+    const c = warmCatch ? [1.0, 0.68, 0.34] : [0.58, 0.74, 1.0];
+    out.push({ p: [x, 0, z], c, i, r: rad, tw: r() });
   }
   return out;
 }

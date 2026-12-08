@@ -1,56 +1,63 @@
-// 3D vintage wooden sash window frame, mitered joinery, deep windowsill, glazing bar, and recessed plaster reveal.
+// 3D vintage off-white/cream painted wooden sash window frame, mitered joinery, deep windowsill,
+// glazing bar, and recessed plaster reveal.
 //
 // CC0 Texture Credits:
-// - Wood grain base: PaintedWood009C (ambientCG, CC0) -> public/tex/wood_{color,normal,rough}.jpg
-// - Peeling/chipped paint & normal/ARM: wood_peeling_paint_weathered (Poly Haven, CC0) -> public/tex/peel_wood_{diff,nor,arm}.jpg
+// - Wood grain base (for exposed wood chips & subtle paint-covered grain): PaintedWood009C (ambientCG, CC0) -> public/tex/wood_{color,normal,rough}.jpg
+// - Peeling/chipped paint flake mask & normal/ARM: wood_peeling_paint_weathered (Poly Haven, CC0) -> public/tex/peel_wood_{diff,nor,arm}.jpg
 // - Recessed interior plaster wall: painted_plaster_wall (Poly Haven, CC0) -> public/tex/plaster_{diff,nor,arm}.jpg
 import * as THREE from 'three/webgpu';
 import {
   texture, vec2, vec3, float, positionWorld, normalWorld, normalMap, mix, smoothstep,
-  clamp, length, min, abs, mx_noise_float,
+  clamp, length, min, max, abs, mx_noise_float,
 } from 'three/tsl';
 
-// Moulded sash cross-section: u = outward from glass edge (0..width), v = z toward room
-// Glass sits at z = 0. Includes angled glazing putty fillet, step, ovolo quarter-round, flat face, outer chamfer.
+// Smooth moulded sash cross-section: u = outward from glass edge (0..width), v = z toward room
+// Glass sits at z = 0. Includes hand-tooled glazing putty fillet, slightly paint-softened arrises,
+// 16-segment ovolo quarter-round, flat painted face, and chamfered outer edge.
 function sashProfile(width = 0.068) {
   const pts = [
     [-0.002, 0.0004],
     [0.0, 0.001],
-    [0.0065, 0.0092],  // angled hand-tooled putty fillet
-    [0.0085, 0.0102],
-    [0.0095, 0.018],   // inner rebate face
+    [0.0068, 0.0094],  // angled hand-tooled linseed putty fillet
+    [0.0086, 0.0104],
+    [0.0094, 0.0114],
+    [0.0096, 0.0172],  // inner rebate face
+    [0.0102, 0.0182],  // tiny paint-softened corner
   ];
-  for (let k = 1; k <= 8; k++) {
-    const a = (k / 8) * (Math.PI / 2);
-    pts.push([0.0095 + 0.0135 * (1 - Math.cos(a)), 0.018 + 0.0135 * Math.sin(a)]);
+  for (let k = 1; k <= 16; k++) {
+    const a = (k / 16) * (Math.PI / 2);
+    pts.push([0.0102 + 0.0132 * (1 - Math.cos(a)), 0.0182 + 0.0132 * Math.sin(a)]);
   }
   pts.push(
-    [0.025, 0.032],
-    [0.027, 0.035],
-    [0.030, 0.037],
-    [width - 0.003, 0.037],
-    [width, 0.0345],
+    [0.0246, 0.0318],
+    [0.0258, 0.0326],  // ovolo quirk step
+    [0.0272, 0.0352],
+    [0.0294, 0.0368],  // paint-softened lip onto flat sash face
+    [0.0314, 0.0372],
+    [width - 0.0038, 0.0372],
+    [width - 0.0014, 0.0362],
+    [width, 0.0342],
     [width, -0.010],
     [-0.002, -0.010],
   );
   return new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
 }
 
-// Symmetric glazing bar (muntin) profile: x = across bar, y = z toward room
+// Smooth symmetric glazing bar (muntin) profile: x = across bar, y = z toward room
 function muntinProfile(half = 0.0135) {
   const pts = [
     [-half - 0.005, 0.0004],
     [-half, 0.0082],
-    [-half + 0.0015, 0.0128],
+    [-half + 0.0015, 0.0126],
   ];
-  for (let k = 1; k <= 6; k++) {
-    const a = (k / 6) * (Math.PI / 2);
-    pts.push([-half + 0.0015 + 0.0068 * (1 - Math.cos(a)), 0.0128 + 0.0088 * Math.sin(a)]);
+  for (let k = 1; k <= 12; k++) {
+    const a = (k / 12) * (Math.PI / 2);
+    pts.push([-half + 0.0015 + 0.0072 * (1 - Math.cos(a)), 0.0126 + 0.0092 * Math.sin(a)]);
   }
-  pts.push([-0.003, 0.023], [0.003, 0.023]);
-  for (let k = 5; k >= 0; k--) {
-    const a = (k / 6) * (Math.PI / 2);
-    pts.push([half - 0.0015 - 0.0068 * (1 - Math.cos(a)), 0.0128 + 0.0088 * Math.sin(a)]);
+  pts.push([-0.0034, 0.0228], [-0.0020, 0.0232], [0.0020, 0.0232], [0.0034, 0.0228]);
+  for (let k = 11; k >= 0; k--) {
+    const a = (k / 12) * (Math.PI / 2);
+    pts.push([half - 0.0015 - 0.0072 * (1 - Math.cos(a)), 0.0126 + 0.0092 * Math.sin(a)]);
   }
   pts.push(
     [half, 0.0082],
@@ -61,15 +68,15 @@ function muntinProfile(half = 0.0135) {
   return new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
 }
 
-// Deep wooden windowsill (stool) cross-section in (z, y) plane
+// Deep wooden windowsill (stool) cross-section in (z, y) plane with smooth 16-seg bullnose
 function sillProfile(zBack = 0.026, zFront = 0.215, topY = 0, thick = 0.032) {
-  const r = 0.011;
+  const r = 0.0115;
   const pts = [
     [zBack, topY + 0.001],
     [zFront - r, topY - 0.003],
   ];
-  for (let k = 1; k <= 8; k++) {
-    const a = (Math.PI / 2) - (k / 8) * Math.PI;
+  for (let k = 1; k <= 16; k++) {
+    const a = (Math.PI / 2) - (k / 16) * Math.PI;
     pts.push([zFront - r + Math.cos(a) * r, topY - 0.003 - r + Math.sin(a) * r]);
   }
   pts.push(
@@ -80,8 +87,7 @@ function sillProfile(zBack = 0.026, zFront = 0.215, topY = 0, thick = 0.032) {
   return new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
 }
 
-// Apply mathematically exact 45° miter cuts to the ends of an extruded sash member.
-// In ExtrudeGeometry local space: x = u (0..sashW), y = v (z depth), z = extrusion length (0..len).
+// Apply exact 45° miter cuts to the ends of an extruded sash member.
 function miterExtrude(geo, len, miterStart = false, miterEnd = false) {
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -142,115 +148,187 @@ export async function createFrame({ layout }) {
   const { xS, yR, yT, xB, barHalf } = layout;
   const fXS = float(xS), fYR = float(yR), fYT = float(yT), fXB = float(xB ?? 9.0);
 
-  // ---- Photoreal antique off-white painted wood (subtle layered paint, small realistic wear chips, putty, corner grime, frost rim) ----
+  // ---- Authentic old off-white / antique cream painted wooden window joinery ----
+  // Thick opaque satin oil-paint top coat (hides bare wood-grain stripes!), hand-painted brush marks,
+  // slight warm yellowing & aging, crisp localized paint chips showing an older pale grey-blue/cream
+  // undercoat & weathered timber underneath, corner/joint grime, damp condensation & frost at glass edge.
   const makeWoodMat = (grainAxis = 'x', isSill = false) => {
     const m = new THREE.MeshStandardNodeMaterial();
     const p = positionWorld;
     const nw = normalWorld;
 
-    const tuv = grainAxis === 'y'
-      ? vec2(p.y.mul(2.1), p.x.add(p.z.mul(1.3)).mul(2.8))
-      : vec2(p.x.mul(2.1).add(0.19), p.y.add(p.z.mul(1.3)).mul(2.8).add(0.41));
-    const peelUv = tuv.mul(vec2(1.45, 1.85)).add(vec2(0.17, 0.31));
+    // Member-aligned coordinates: U runs along the board/brush direction, V wraps around profile
+    const uAlong = grainAxis === 'y' ? p.y : p.x;
+    const vAcross = grainAxis === 'y' ? p.x.add(p.z.mul(1.35)) : p.y.add(p.z.mul(1.35));
+    const tuv = vec2(uAlong.mul(2.0).add(grainAxis === 'y' ? 0.0 : 0.21), vAcross.mul(2.8).add(0.37));
+    const peelUv = vec2(uAlong.mul(2.6).add(0.14), vAcross.mul(3.4).add(0.29));
 
     const wCol = texture(woodCol, tuv).rgb;
     const pDiff = texture(peelDiff, peelUv).rgb;
     const pArm = texture(peelArm, peelUv).rgb;
     const wRgh = texture(woodRgh, tuv).r;
 
-    // Subtle realistic paint flaking: only small crisp chips on worn corners & sill edge, NOT big brown blotches!
-    const rawChip = smoothstep(0.11, 0.24, pDiff.r.sub(pDiff.b));
-    const wearPatch = mx_noise_float(p.mul(9.5).add(vec3(3.1, 1.7, 6.2))).mul(0.5).add(0.5);
-    const edgeBias = isSill
-      ? smoothstep(0.13, 0.215, p.z).mul(0.65).add(0.12)
-      : smoothstep(0.020, 0.038, p.z).mul(0.35).add(0.10);
-    const chipMask = clamp(rawChip.mul(smoothstep(0.42, 0.82, wearPatch.add(edgeBias.mul(0.5)))), 0.0, 1.0);
-    // Old greyish-cream primer layer peaking around chips
-    const primerRim = smoothstep(0.05, 0.13, pDiff.r.sub(pDiff.b)).mul(float(1).sub(chipMask)).mul(smoothstep(0.35, 0.75, wearPatch.add(edgeBias.mul(0.4))));
+    // Real paint-flake mask from Poly Haven's peeling paint texture (exposed orange wood has r - b > 0.08)
+    // Kept cleanly restrained so ~93-96% is intact aged off-white paint, with realistic small paint
+    // chips in just a few believable wear places (damp bottom rail/putty edge, muntin arris, sill front).
+    const rawPeel = pDiff.r.sub(pDiff.b);
+    const wearMacro = mx_noise_float(p.mul(6.4).add(vec3(2.4, 1.9, 5.1))).mul(0.5).add(0.5);
+    const wearDetail = mx_noise_float(p.mul(22.0).add(vec3(6.2, 3.3, 1.7))).mul(0.5).add(0.5);
 
-    // Antique weathered off-white / cool-linen oil paint (neutral-cool so warm lamp gives authentic warm-vs-cool contrast!)
+    const dCorner = length(vec2(p.x.sub(fXS), p.y.sub(fYR)));
+    const dMuntin = abs(p.x.sub(fXB));
+    const dampWear = isSill
+      ? smoothstep(0.14, 0.215, p.z).mul(0.36).add(smoothstep(0.06, 0.028, p.z).mul(0.24))
+      : smoothstep(0.017, 0.003, p.z).mul(smoothstep(0.11, -0.02, p.y.sub(fYR))).mul(0.44)
+        .add(smoothstep(0.030, 0.038, p.z).mul(0.22))
+        .add(smoothstep(0.020, 0.006, dMuntin).mul(0.22));
+
+    const wearScore = wearMacro.mul(0.72).add(wearDetail.mul(0.28)).add(dampWear);
+    // Localized authentic paint chips in a few natural wear spots (~5% of surface, 95% intact aged cream paint!)
+    // Tighter smoothstep thresholds give RAZOR-CRISP broken paint-flake edges (never soft grey smudges!).
+    const chipZone = smoothstep(0.69, 0.82, wearScore);
+    const undercoatZone = smoothstep(0.63, 0.78, wearScore);
+    // Older undercoat layer peeking cleanly around the perimeter of each flake
+    const undercoatMask = clamp(smoothstep(0.075, 0.105, rawPeel).mul(undercoatZone), 0.0, 1.0);
+    // Deeper bare weathered timber inside deeper flakes
+    const bareWoodMask = clamp(smoothstep(0.135, 0.175, rawPeel).mul(chipZone), 0.0, 1.0);
+    // Crisp dark broken-paint lip right around the rim of each flake
+    const chipEdge = smoothstep(0.062, 0.092, rawPeel).mul(smoothstep(0.138, 0.095, rawPeel)).mul(undercoatZone);
+
+    // ---- Paint Layers ----
+    // 1. Top coat: antique off-white / warm-ivory oil paint (neutral-ivory on sash, warmly matched
+    //    antique cream on sill so both read as the exact same painted woodwork under room+night light!)
+    const yellowAge = mx_noise_float(p.mul(4.8).add(vec3(11.3, 4.1, 2.7))).mul(0.5).add(0.5);
+    const coolOffWhite = isSill ? vec3(0.92, 0.90, 0.82) : vec3(0.90, 0.89, 0.86);
+    const agedCream = isSill ? vec3(0.89, 0.84, 0.72) : vec3(0.88, 0.84, 0.75);
+    let paintCol = mix(coolOffWhite, agedCream, yellowAge.mul(0.54).add(isSill ? 0.22 : 0.12));
+
+    // Fine hand-painted brush marks running along the wooden member (subtle tactile sheen & albedo)
+    const brushFine = mx_noise_float(vec3(uAlong.mul(4.2), vAcross.mul(160.0), 4.2));
+    const brushBroad = mx_noise_float(vec3(uAlong.mul(2.0), vAcross.mul(48.0), 9.7));
+    const brushVal = brushFine.mul(0.6).add(brushBroad.mul(0.4));
+    paintCol = paintCol.add(vec3(brushVal.mul(0.028)));
+
+    // Very subtle paint-filled wood grain telegraphing (paint looks genuinely thick & opaque!)
     const wLum = wCol.dot(vec3(0.3, 0.59, 0.11));
-    const paintTone = mix(vec3(0.62, 0.61, 0.58), vec3(0.76, 0.75, 0.71), smoothstep(0.15, 0.78, wLum));
-    // Subtle hand-painted brush strokes along the grain
-    const brush = mx_noise_float(vec3(tuv.x.mul(1.6), tuv.y.mul(28.0), 4.0)).mul(0.032);
-    const paintCol = paintTone.add(brush);
-    const primerCol = vec3(0.46, 0.46, 0.44);
-    const bareWoodCol = vec3(0.22, 0.16, 0.11).mul(mix(0.75, 1.25, wLum));
+    paintCol = paintCol.mul(mix(0.975, 1.018, smoothstep(0.25, 0.75, wLum)));
 
-    let col = mix(paintCol, primerCol, primerRim.mul(0.6));
-    col = mix(col, bareWoodCol, chipMask.mul(0.85));
+    // Subtle hairline age crazing / micro-cracks in old thick oil paint
+    const crazeRaw = abs(mx_noise_float(vec3(uAlong.mul(16.0), vAcross.mul(36.0), 17.5)));
+    const craze = smoothstep(0.032, 0.006, crazeRaw).mul(smoothstep(0.58, 0.86, wearMacro)).mul(0.18);
+    paintCol = paintCol.mul(float(1.0).sub(craze));
 
-    // Hand-tooled linseed glazing putty fillet right against the glass
+    // 2. Older undercoat / primer layer (historic muted pale warm-grey / putty-blue-grey)
+    const primerCol = vec3(0.54, 0.57, 0.56).mul(mix(0.92, 1.06, wearDetail));
+    // 3. Exposed dark aged timber inside deep chips (rich weathered brown wood grain)
+    const bareWoodCol = vec3(0.24, 0.16, 0.11).mul(mix(0.55, 1.25, wLum)).mul(vec3(1.0, 0.94, 0.86));
+
+    let col = mix(paintCol, primerCol, undercoatMask.mul(0.88));
+    col = mix(col, bareWoodCol, bareWoodMask.mul(0.95));
+    // Crisp dark micro-occlusion right inside the broken paint-flake lip
+    col = col.mul(float(1.0).sub(chipEdge.mul(0.26)));
+
+    // ---- Hand-tooled Linseed Glazing Putty Fillet (against glass, slightly over-painted irregularly) ----
     const dGlassX = min(abs(p.x.sub(fXS)), abs(p.x.sub(fXB)));
     const dGlassY = min(abs(p.y.sub(fYR)), abs(p.y.sub(fYT)));
-    const nearGlass = smoothstep(0.010, 0.001, p.z).mul(smoothstep(0.013, 0.002, min(dGlassX, dGlassY)));
-    const puttyNoise = mx_noise_float(p.mul(72.0)).mul(0.06);
-    const puttyCol = vec3(0.48, 0.47, 0.43).add(puttyNoise);
-    col = mix(col, puttyCol, nearGlass.mul(0.82));
+    const puttyWobble = mx_noise_float(p.mul(58.0)).mul(0.0025);
+    const nearGlass = smoothstep(0.0095, 0.0015, p.z.add(puttyWobble))
+      .mul(smoothstep(0.0115, 0.0020, min(dGlassX, dGlassY).add(puttyWobble)));
+    const puttyCol = vec3(0.62, 0.60, 0.55).add(mx_noise_float(p.mul(85.0)).mul(0.04));
+    col = mix(col, puttyCol, nearGlass.mul(0.68));
 
-    // Crisp miter joint hairline + aged corner grime + crevice AO
-    const miterLine = smoothstep(0.0022, 0.0, abs(p.x.sub(fXS).sub(p.y.sub(fYR)))).mul(smoothstep(0.09, 0.0, length(vec2(p.x.sub(fXS), p.y.sub(fYR))))).mul(0.42);
-    const cornerDist = length(vec2(p.x.sub(fXS), p.y.sub(fYR)));
-    const cornerGrime = smoothstep(0.095, 0.0, cornerDist).mul(0.40);
-    const muntinCorner = smoothstep(0.048, 0.0, length(vec2(p.x.sub(fXB), p.y.sub(fYR)))).mul(0.35);
-    const glassCrevice = smoothstep(0.007, 0.0, p.z).mul(0.30);
-    const revealSeam = smoothstep(0.022, 0.0, abs(p.x.sub(fXS.sub(0.066)))).mul(0.42);
+    // ---- Corner Grime, Miter Joinery Crack & Crevice AO ----
+    const miterLine = smoothstep(0.0018, 0.0, abs(p.x.sub(fXS).sub(p.y.sub(fYR))))
+      .mul(smoothstep(0.095, 0.0, dCorner)).mul(0.62);
+    const cornerGrime = smoothstep(0.095, 0.0, dCorner).mul(0.48);
+    const muntinCorner = smoothstep(0.048, 0.0, length(vec2(p.x.sub(fXB), p.y.sub(fYR)))).mul(0.42);
+    // Ovolo quirk recess dust line (where dirt collects in the moulding groove!)
+    const quirkX = abs(fXS.sub(p.x).sub(0.026));
+    const quirkY = abs(fYR.sub(p.y).sub(0.026));
+    const quirkGrime = max(
+      smoothstep(0.006, 0.0, quirkX).mul(smoothstep(0.01, 0.04, p.y.sub(fYR.sub(0.06)))),
+      smoothstep(0.006, 0.0, quirkY).mul(smoothstep(0.01, 0.04, p.x.sub(fXS.sub(0.06)))),
+    ).mul(isSill ? 0.0 : 0.28);
+    const glassCrevice = smoothstep(0.0065, 0.0, p.z).mul(0.36);
+    const revealSeam = smoothstep(0.024, 0.0, abs(p.x.sub(fXS.sub(0.066)))).mul(0.48);
     const sillSeam = isSill
-      ? smoothstep(0.045, 0.025, p.z).mul(0.52)
-      : smoothstep(0.020, 0.0, abs(p.y.sub(fYR.sub(0.066)))).mul(0.32);
-    const grimeNoise = mx_noise_float(p.mul(28.0).add(vec3(9.1, 1.4, 3.7))).mul(0.5).add(0.5);
+      ? smoothstep(0.052, 0.025, p.z).mul(0.60)
+      : smoothstep(0.022, 0.0, abs(p.y.sub(fYR.sub(0.066)))).mul(0.38);
+    const grimeNoise = mx_noise_float(p.mul(32.0).add(vec3(9.1, 1.4, 3.7))).mul(0.5).add(0.5);
     const dirt = clamp(
-      cornerGrime.add(muntinCorner).add(glassCrevice).add(revealSeam).add(sillSeam).mul(mix(0.65, 1.25, grimeNoise)).add(miterLine),
+      cornerGrime.add(muntinCorner).add(quirkGrime).add(glassCrevice).add(revealSeam).add(sillSeam)
+        .mul(mix(0.56, 1.34, grimeNoise)).add(miterLine),
       0.0,
-      0.72,
+      0.76,
     );
-    col = mix(col, vec3(0.09, 0.085, 0.078), dirt);
+    col = mix(col, vec3(0.13, 0.12, 0.105), dirt);
 
-    // Subtle white frost / hoarfrost creep clinging onto the cold putty edge and bottom corner
-    const coldZone = smoothstep(0.014, 0.001, p.z).mul(smoothstep(0.18, -0.02, p.y.sub(fYR)).mul(0.75).add(0.25));
-    const frostN = mx_noise_float(p.mul(140.0).add(vec3(1.0, 3.0, 7.0))).mul(0.5).add(0.5);
-    const frostCreep = smoothstep(0.42, 0.84, coldZone.mul(mix(0.55, 1.35, frostN))).mul(isSill ? 0.0 : 0.72);
-    col = mix(col, vec3(0.78, 0.85, 0.94), frostCreep);
-
-    const texAO = mix(0.62, 1.0, pArm.r);
-    const upAO = mix(0.76, 1.0, clamp(nw.y.mul(0.5).add(0.5), 0, 1));
-    // Sill sits slightly deeper in aged stone-cream tone with subtle front-edge falloff so it matches the sash seamlessly
-    const sillTone = isSill ? vec3(0.72, 0.74, 0.76).mul(smoothstep(0.24, 0.08, p.z).mul(0.22).add(0.78)) : vec3(1.0);
-    m.colorNode = col.mul(texAO).mul(upAO).mul(sillTone);
-
-    // Satin oil-paint sheen (~0.40-0.55 on sash, slightly more matte aged paint ~0.58-0.74 on worn sill)
-    const paintRgh = isSill ? float(0.56).add(wRgh.mul(0.22)) : float(0.38).add(wRgh.mul(0.20));
-    const baseRough = mix(paintRgh, float(0.82).add(pArm.g.mul(0.16)), chipMask);
-    const withPuttyR = mix(baseRough, float(0.82), nearGlass.mul(0.8));
-    const dampNoise = mx_noise_float(p.mul(20.0).add(vec3(4.2, 8.1, 2.5))).mul(0.5).add(0.5);
+    // ---- Damp Condensation & Fine Hoarfrost Creep at the Cold Glass Edge ----
+    const dampNoise = mx_noise_float(p.mul(22.0).add(vec3(4.2, 8.1, 2.5))).mul(0.5).add(0.5);
     const dampZone = isSill
-      ? smoothstep(0.10, 0.032, p.z).mul(smoothstep(0.45, 0.78, dampNoise)).mul(0.52)
-      : smoothstep(0.024, 0.004, p.z).mul(smoothstep(0.08, -0.02, p.y.sub(fYR))).mul(smoothstep(0.45, 0.8, dampNoise)).mul(0.48);
-    m.roughnessNode = clamp(mix(withPuttyR, float(0.14), dampZone).add(frostCreep.mul(0.32)), 0.12, 0.95);
+      ? smoothstep(0.085, 0.028, p.z).mul(smoothstep(0.44, 0.76, dampNoise)).mul(0.54)
+      : smoothstep(0.022, 0.002, p.z).mul(smoothstep(0.12, -0.02, p.y.sub(fYR))).mul(smoothstep(0.38, 0.76, dampNoise)).mul(0.68);
+    // Damp painted wood & putty darken slightly where wet
+    col = col.mul(float(1.0).sub(dampZone.mul(0.16)));
 
-    const nWood = normalMap(texture(woodNor, tuv), vec2(isSill ? 0.65 : 0.42));
-    const nPeel = normalMap(texture(peelNor, peelUv), vec2(0.75));
-    m.normalNode = mix(nWood, nPeel, clamp(chipMask.add(primerRim).add(isSill ? 0.24 : 0.15), 0.0, 1.0));
+    // Crisp sparkling icy frost creep clinging onto the cold putty fillet and lower sash lip
+    const coldEdge = smoothstep(0.017, 0.0005, p.z)
+      .mul(smoothstep(0.24, -0.01, p.y.sub(fYR)).mul(0.75).add(0.25));
+    const frostFine = mx_noise_float(p.mul(240.0).add(vec3(1.0, 3.0, 7.0))).mul(0.5).add(0.5);
+    const frostMacro = mx_noise_float(p.mul(52.0).add(vec3(5.3, 2.1, 9.4))).mul(0.5).add(0.5);
+    const frostCreep = smoothstep(0.32, 0.72, coldEdge.mul(mix(0.45, 1.48, frostFine.mul(0.55).add(frostMacro.mul(0.45)))))
+      .mul(isSill ? 0.0 : 0.88);
+    col = mix(col, vec3(0.86, 0.92, 1.0), frostCreep);
+
+    // Subtle global AO (peeling texture AO mostly inside chipped zones, soft vertical shading)
+    const chipAO = mix(0.95, mix(0.64, 1.0, pArm.r), clamp(undercoatMask.add(bareWoodMask), 0.0, 1.0));
+    const upAO = mix(0.80, 1.0, clamp(nw.y.mul(0.5).add(0.5), 0.0, 1.0));
+    // Sill keeps the same off-white painted family (just gently weathered & slightly deeper toward front)
+    const sillTone = isSill
+      ? vec3(0.92, 0.91, 0.88).mul(smoothstep(0.24, 0.06, p.z).mul(0.14).add(0.86))
+      : vec3(1.0);
+    m.colorNode = col.mul(chipAO).mul(upAO).mul(sillTone);
+
+    // ---- Physically Accurate Roughness (Satin Paint vs Matte Primer/Putty vs Rough Bare Wood vs Wet/Frost) ----
+    // Satin/eggshell old oil paint: 0.30-0.44 on sash (catches silky warm lamp highlights!),
+    // slightly more worn/matte 0.44-0.58 on sill top. Brush marks modulate sheen subtly!
+    const paintRghBase = isSill
+      ? float(0.44).add(wRgh.mul(0.14))
+      : float(0.30).add(wRgh.mul(0.13));
+    const paintRgh = paintRghBase.add(brushVal.mul(0.055)).add(dirt.mul(0.24));
+    const withPrimerR = mix(paintRgh, float(0.72), undercoatMask.mul(0.85));
+    const withWoodR = mix(withPrimerR, float(0.86).add(pArm.g.mul(0.10)), bareWoodMask);
+    const withPuttyR = mix(withWoodR, float(0.78), nearGlass.mul(0.75));
+    const withDampR = mix(withPuttyR, float(0.12), dampZone);
+    m.roughnessNode = clamp(withDampR.add(frostCreep.mul(0.36)), 0.11, 0.95);
+
+    // ---- Multi-Scale Normal: Subtle Paint-Covered Grain + Crisp Raised Chip Edges + Full Grain in Chips ----
+    // Under intact paint, wood grain is heavily filled by thick oil paint (gentle 0.16 strength);
+    // inside exposed wood chips, raw wood grain jumps to sharp 0.82 strength, and flake rims use peelNor!
+    const nPaintWood = normalMap(texture(woodNor, tuv), vec2(isSill ? 0.22 : 0.16));
+    const nBareWood = normalMap(texture(woodNor, tuv), vec2(0.85));
+    const nPeel = normalMap(texture(peelNor, peelUv), vec2(0.95));
+    const nCombined = mix(nPaintWood, nPeel, clamp(chipEdge.mul(1.25).add(undercoatMask.mul(0.65)).add(0.10), 0.0, 1.0));
+    m.normalNode = mix(nCombined, nBareWood, bareWoodMask.mul(0.72));
     m.metalness = 0.0;
     return m;
   };
 
-  // ---- Aged cool-neutral vintage painted plaster for the deep window reveal & inner wall ----
+  // ---- Aged vintage plaster for the deep window reveal & inner wall ----
   const makePlasterMat = () => {
     const m = new THREE.MeshStandardNodeMaterial();
     const p = positionWorld;
     const tuv = vec2(p.z.add(p.x).mul(2.1), p.y.mul(2.1));
     const diff = texture(plasDiff, tuv).rgb;
     const arm = texture(plasArm, tuv).rgb;
-    // Chalky muted warm-grey plaster (reads as real antique wall in dim night lamplight)
-    const plasCol = diff.mul(vec3(0.56, 0.54, 0.52));
-    // Rich moody recess AO near the sash frame seam and windowsill corner
-    const aoFrame = smoothstep(0.025, 0.16, p.z).mul(0.62).add(0.38);
+    // Muted warm-stone / aged lime plaster (reads naturally beside antique off-white woodwork)
+    const plasCol = diff.mul(vec3(0.62, 0.60, 0.58));
+    const aoFrame = smoothstep(0.025, 0.16, p.z).mul(0.60).add(0.40);
     const aoSill = smoothstep(0.0, 0.12, p.y.sub(fYR.sub(0.066))).mul(0.50).add(0.50);
     const aoTop = smoothstep(0.0, 0.12, fYT.add(0.066).sub(p.y)).mul(0.40).add(0.60);
-    m.colorNode = plasCol.mul(mix(0.68, 1.0, arm.r)).mul(aoFrame).mul(aoSill).mul(aoTop);
+    m.colorNode = plasCol.mul(mix(0.70, 1.0, arm.r)).mul(aoFrame).mul(aoSill).mul(aoTop);
     m.normalNode = normalMap(texture(plasNor, tuv), vec2(0.68));
-    m.roughnessNode = clamp(arm.g.mul(0.32).add(0.72), 0.58, 0.96);
+    m.roughnessNode = clamp(arm.g.mul(0.30).add(0.74), 0.60, 0.96);
     m.metalness = 0.0;
     return m;
   };
@@ -267,7 +345,7 @@ export async function createFrame({ layout }) {
   const yOuterT = yT + sashW;
   const rightExt = layout.rx1 + 0.18;
 
-  // 1. Left Stile (45° mitered cleanly at BOTH bottom-left and top-left corners!)
+  // 1. Left Stile (45° mitered cleanly at BOTH bottom-left and top-left corners)
   {
     const len = yT - yR;
     const geo = miterExtrude(
@@ -278,7 +356,6 @@ export async function createFrame({ layout }) {
     );
     assignBoxUVs(geo, 2.4);
     const mesh = new THREE.Mesh(geo, woodVert);
-    // u -> -x, v -> +z, depth -> +y (starts at yR, miter extends down to yR - sashW)
     const mtx = new THREE.Matrix4().set(
       -1, 0, 0, xS,
       0, 0, 1, yR,
@@ -290,7 +367,7 @@ export async function createFrame({ layout }) {
     g.add(mesh);
   }
 
-  // 2. Bottom Rail (45° mitered cleanly at the left corner to meet the left stile with zero seam gap!)
+  // 2. Bottom Rail (45° mitered cleanly at the left corner to meet the left stile)
   {
     const len = rightExt - xS;
     const geo = miterExtrude(
@@ -301,7 +378,6 @@ export async function createFrame({ layout }) {
     );
     assignBoxUVs(geo, 2.4);
     const mesh = new THREE.Mesh(geo, woodHoriz);
-    // u -> -y, v -> +z, depth -> +x (starts at xS, miter extends left to xS - sashW)
     const mtx = new THREE.Matrix4().set(
       0, 0, 1, xS,
       -1, 0, 0, yR,
@@ -324,7 +400,6 @@ export async function createFrame({ layout }) {
     );
     assignBoxUVs(geo, 2.4);
     const mesh = new THREE.Mesh(geo, woodHoriz);
-    // u -> +y, v -> +z, depth -> +x
     const mtx = new THREE.Matrix4().set(
       0, 0, 1, xS,
       1, 0, 0, yT,
@@ -336,11 +411,10 @@ export async function createFrame({ layout }) {
     g.add(mesh);
   }
 
-  // 4. Vertical Glazing Bar / Muntin (coped flush into the bottom & top rail putty/ovolo rebates!)
+  // 4. Vertical Glazing Bar / Muntin (coped flush into the bottom & top rail putty/ovolo rebates)
   if (xB != null) {
     const len = yT - yR;
     const geo = new THREE.ExtrudeGeometry(muntinProfile(barHalf), { depth: len, bevelEnabled: false, curveSegments: 1 });
-    // Cope the bottom and top ends slightly inward with depth v (shape y) so it seats cleanly onto the angled putty bead without protruding!
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
       const v = Math.max(0, pos.getY(i));
@@ -386,7 +460,7 @@ export async function createFrame({ layout }) {
   // 6. Slim Wooden Staff Bead / Quarter-Round Trim at the Sash-to-Plaster Seam
   {
     const trimH = yOuterT - ySillTop + 0.06;
-    const bead = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.0075, trimH, 10), woodVert);
+    const bead = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.0075, trimH, 16), woodVert);
     bead.position.set(xOuterL + 0.001, ySillTop + trimH / 2, 0.037);
     g.add(bead);
   }

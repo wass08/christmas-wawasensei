@@ -8,7 +8,7 @@ import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { createFrost } from './frost.js';
 import { frostSetup } from './frostSetup.js';
 import { createStreet } from './street.js';
-import { createBokeh, snowLights, discBlur } from './bokeh.js';
+import { createBokeh, snowLights, preBlurStreet, bokehGather, discBlur } from './bokeh.js';
 import { createGlassMaterial } from './glass.js';
 import { createFrame } from './frame.js';
 
@@ -22,8 +22,8 @@ const isMobile = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth,
 const renderer = new THREE.WebGPURenderer({ antialias: false });
 renderer.setPixelRatio(Math.min(devicePixelRatio, isMobile ? 2 : 1.5));
 renderer.setSize(innerWidth, innerHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.12;
 renderer.domElement.dataset.testid = 'scene-canvas';
 app.appendChild(renderer.domElement);
 await renderer.init();
@@ -81,25 +81,44 @@ const frost = createFrost(renderer, { W: GW, H: GH, seed: +(q.get('seed') ?? 13)
 frost.init();
 
 // ---------------------------------------------------------------------------
-// Street: base scene -> quarter-res disc blur -> half-res composite with f/1.8 bokeh sprites
+// Street: half-res HDR + depth -> tent pre-filter -> cat's-eye bokeh gather
+//         -> native full-res HDR composite with physically-based bokeh sprites
 // ---------------------------------------------------------------------------
 const street = createStreet({ layout });
 const rtOpts = { type: THREE.HalfFloatType, depthBuffer: true };
 const W0 = () => Math.max(2, Math.round(innerWidth * renderer.getPixelRatio()));
 const H0 = () => Math.max(2, Math.round(innerHeight * renderer.getPixelRatio()));
 const baseRT = new THREE.RenderTarget(1, 1, rtOpts);
+const preBlurRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 const blurRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 const streetRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 const diffRT = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 
-const uCoc = uniform(0.045);
+const baseCoc = +(q.get('coc') ?? 0.031);
+const cocForAspect = (a) => baseCoc * (a < 1 ? Math.min(1, a * 0.62 + 0.36) : 1.0);
+const uCoc = uniform(cocForAspect(innerWidth / innerHeight));
 const uAspect = uniform(innerWidth / innerHeight);
+const uFocusDist = uniform(rig.focusDist);
+const uTanHalfFov = uniform(Math.tan(THREE.MathUtils.degToRad(rig.fov * 0.5)));
+const uBaseTexel = uniform(new THREE.Vector2(1 / 512, 1 / 512));
+const uStreetResY = uniform(H0());
+
+const preBlurQuad = new THREE.QuadMesh(new THREE.MeshBasicNodeMaterial());
+preBlurQuad.material.fragmentNode = preBlurStreet(baseRT.texture, uBaseTexel);
 
 const blurQuad = new THREE.QuadMesh(new THREE.MeshBasicNodeMaterial());
-blurQuad.material.colorNode = discBlur(baseRT.texture, vec2(uCoc.div(uAspect), uCoc), isMobile ? 36 : 64);
+blurQuad.material.fragmentNode = bokehGather(
+  preBlurRT.texture,
+  { coc: uCoc, aspect: uAspect, focusDist: uFocusDist },
+  isMobile ? 32 : 80,
+);
 
 const diffQuad = new THREE.QuadMesh(new THREE.MeshBasicNodeMaterial());
-diffQuad.material.colorNode = discBlur(streetRT.texture, vec2(uCoc.mul(1.7).div(uAspect), uCoc.mul(1.7)), isMobile ? 28 : 44);
+diffQuad.material.colorNode = discBlur(
+  streetRT.texture,
+  vec2(uCoc.mul(2.1).div(uAspect), uCoc.mul(2.1)),
+  isMobile ? 24 : 40,
+);
 
 const comp = new THREE.Scene();
 {
@@ -108,22 +127,43 @@ const comp = new THREE.Scene();
     new THREE.MeshBasicNodeMaterial({ depthTest: false, depthWrite: false }),
   );
   bg.material.vertexNode = vec4(positionGeometry.xy, 0, 1);
-  bg.material.colorNode = texture(blurRT.texture, screenUV);
+  bg.material.colorNode = texture(blurRT.texture, screenUV).rgb;
   bg.frustumCulled = false;
   bg.renderOrder = -1;
   comp.add(bg);
 
-  const bu = { coc: uCoc, aspect: uAspect, gain: uniform(+(q.get('bk') ?? 0.58)) };
-  comp.add(createBokeh(street.lights, bu));
-  comp.add(createBokeh(snowLights(isMobile ? 150 : 280), { ...bu, gain: uniform(0.65) }, { snow: true }));
+  const bu = {
+    coc: uCoc,
+    aspect: uAspect,
+    gain: uniform(+(q.get('bk') ?? 0.62)),
+    focusDist: uFocusDist,
+    tanHalfFov: uTanHalfFov,
+    resY: uStreetResY,
+  };
+  comp.add(createBokeh(street.lights, bu, { baseTex: baseRT.texture }));
+  const dynBokeh = createBokeh(street.dynamicLights, bu, { baseTex: baseRT.texture });
+  street.setDynamicMesh(dynBokeh);
+  comp.add(dynBokeh);
+  comp.add(createBokeh(
+    snowLights(isMobile ? 90 : 180),
+    { ...bu, gain: uniform(0.85) },
+    { snow: true, baseTex: baseRT.texture },
+  ));
 }
 
 function resizeTargets() {
   const w = W0(), h = H0();
-  baseRT.setSize(Math.ceil(w / 4), Math.ceil(h / 4));
-  blurRT.setSize(Math.ceil(w / 4), Math.ceil(h / 4));
-  // 0.75x bokeh composite on desktop -> silky smooth optical circles at high FPS; half-res on mobile.
-  streetRT.setSize(isMobile ? Math.ceil(w / 2) : Math.ceil(w * 0.75), isMobile ? Math.ceil(h / 2) : Math.ceil(h * 0.75));
+  const bw = isMobile ? Math.ceil(w / 3) : Math.ceil(w / 2);
+  const bh = isMobile ? Math.ceil(h / 3) : Math.ceil(h / 2);
+  baseRT.setSize(bw, bh);
+  preBlurRT.setSize(bw, bh);
+  blurRT.setSize(bw, bh);
+  uBaseTexel.value.set(1 / bw, 1 / bh);
+  // Full native resolution on desktop for razor-crisp anti-aliased 1080p bokeh disc edges; 0.65x on mobile.
+  const sw = isMobile ? Math.ceil(w * 0.65) : w;
+  const sh = isMobile ? Math.ceil(h * 0.65) : h;
+  streetRT.setSize(sw, sh);
+  uStreetResY.value = sh;
   diffRT.setSize(Math.ceil(w / 8), Math.ceil(h / 8));
 }
 resizeTargets();
@@ -222,7 +262,6 @@ scene.add(frame);
 const pipeline = new THREE.RenderPipeline(renderer);
 const scenePass = pass(scene, camera, { samples: isMobile ? 1 : 2 });
 const sceneColor = scenePass.getTextureNode('output');
-const uFocusDist = uniform(rig.focusDist);
 
 let gradedBase = sceneColor;
 if (!isMobile && q.get('dof') !== '0') {
@@ -231,17 +270,23 @@ if (!isMobile && q.get('dof') !== '0') {
   gradedBase = dof(sceneColor, scenePass.getViewZNode(), uFocusDist, float(0.32), float(1.75));
 }
 
-const glow = bloom(gradedBase, 0.38, 0.48, 0.88);
+// Subtle optical halation strictly for genuinely clipped HDR cores (never hazes dark night sky!)
+const glow = bloom(gradedBase, 0.16, 0.36, 1.48);
 {
   pipeline.outputColorTransform = false;
   const p = screenUV.sub(0.5).mul(vec2(uAspect, 1));
   const vig = smoothstep(1.22, 0.28, length(p)).mul(0.42).add(0.58);
   const out = renderOutput(vec4(gradedBase.rgb.add(glow.rgb).mul(vig), 1.0)).rgb;
-  // Subtle organic photographic sensor grain (stronger softly in darks, very fine)
+  // Triangular-PDF dither + subtle organic photographic sensor grain (zero 8-bit dark banding!)
   const px = floor(screenCoordinate.xy);
-  const n = hash(px.x.add(px.y.mul(4099.0)).add(floor(uTime.mul(24.0)).mod(97.0).mul(7919.0))).sub(0.5);
+  const seedA = px.x.add(px.y.mul(4099.0)).add(floor(uTime.mul(24.0)).mod(97.0).mul(7919.0));
+  const n1 = hash(seedA);
+  const n2 = hash(seedA.add(1301.0));
+  const triNoise = n1.add(n2).sub(1.0); // [-1, 1] triangular PDF
   const luma = dot(out, vec3(0.2126, 0.7152, 0.0722));
-  pipeline.outputNode = vec4(out.add(n.mul(0.022).mul(smoothstep(0.0, 0.35, luma).mul(0.45).add(0.55))), 1.0);
+  const grain = triNoise.mul(0.015).mul(smoothstep(0.0, 0.35, luma).mul(0.45).add(0.55));
+  const dither = triNoise.mul(1.0 / 255.0);
+  pipeline.outputNode = vec4(out.add(grain).add(dither), 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -311,8 +356,10 @@ addEventListener('resize', () => {
   camera.aspect = aspect;
   camera.updateProjectionMatrix();
   uFocusDist.value = rig.focusDist;
+  uTanHalfFov.value = Math.tan(THREE.MathUtils.degToRad(rig.fov * 0.5));
   renderer.setSize(innerWidth, innerHeight);
   uAspect.value = aspect;
+  uCoc.value = cocForAspect(aspect);
   resizeTargets();
 });
 
@@ -397,6 +444,8 @@ function frameStep() {
   // Street passes (rendered with the same oblique 3D camera -> exact perspective & parallax!)
   renderer.setRenderTarget(baseRT);
   renderer.render(street.base, camera);
+  renderer.setRenderTarget(preBlurRT);
+  preBlurQuad.render(renderer);
   renderer.setRenderTarget(blurRT);
   blurQuad.render(renderer);
   renderer.setRenderTarget(streetRT);

@@ -1,6 +1,6 @@
-// GPU frost on a window pane: anisotropic phase-field solidification (Kobayashi 1993)
-// with sweeping large-domain hexagonal crystal orientation fields, organic clustered edge
-// nucleation, and coupled breath condensation / finger-wipe water film dynamics.
+// GPU frost on a window pane: fine anisotropic phase-field solidification (Kobayashi 1993)
+// with sweeping curved botanical hexagonal crystal domains, discrete multi-scale edge nucleation,
+// tapering feathery fronds, and coupled breath condensation / finger-wipe water film dynamics.
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, instancedArray, instanceIndex, uniform, float, int, vec2, vec4,
@@ -9,10 +9,11 @@ import {
 } from 'three/tsl';
 
 export const FROST_DEFAULTS = {
-  dx: 0.027, dt: 1.25e-4, tau: 2.6e-4, epsBar: 0.0068, delta: 0.052, K: 2.85,
-  alpha: 0.9, gamma: 10.0, noise: 0.24, cool: 0.64,
-  teqDry: 1.36, teqFog: 1.46, teqWater: 1.30,
-  grain: 115, // wide sweeping botanical crystal domains
+  dx: 0.0265, dt: 1.40e-4, tau: 1.38e-4, epsBar: 0.0039, delta: 0.064, K: 3.35,
+  alpha: 0.9, gamma: 10.0, noise: 0.62, cool: 0.44,
+  teqDry: 1.40, teqFog: 1.52, teqWater: 1.26,
+  grain: 126,
+  liveStepScale: 0.55,
 };
 
 const h21 = (p) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
@@ -25,7 +26,7 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
   const bufB = instancedArray(N, 'vec4');
   const aux = instancedArray(N, 'vec4');
   const orient = instancedArray(N, 'float');
-  const meta = instancedArray(N, 'vec4'); // thickness, growth direction (x, y), piecewise-constant crystal angle
+  const meta = instancedArray(N, 'vec4'); // thickness, growth direction (x, y), crystal lattice angle
 
   const mkTex = () => {
     const t = new THREE.StorageTexture(W, H);
@@ -42,13 +43,13 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     dt: uniform(P.dt), tau: uniform(P.tau), epsBar: uniform(P.epsBar), delta: uniform(P.delta), K: uniform(P.K),
     alpha: uniform(P.alpha), gamma: uniform(P.gamma), noise: uniform(P.noise), cool: uniform(P.cool), dx: uniform(P.dx),
     teqDry: uniform(P.teqDry), teqFog: uniform(P.teqFog), teqWater: uniform(P.teqWater),
-    teqGrad: uniform(params.teqGrad ?? 0.26),
+    teqGrad: uniform(params.teqGrad ?? 0.30),
     seed: uniform(seed), stepSalt: uniform(0),
     frameDt: uniform(1 / 60), time: uniform(0),
     breathPos: uniform(new THREE.Vector2(-9, -9)), breathAmt: uniform(0), breathR: uniform(0.115),
     wipeA: uniform(new THREE.Vector2(-9, -9)), wipeB: uniform(new THREE.Vector2(-9, -9)), wipeR: uniform(0.024), wipeOn: uniform(0),
-    thickRate: uniform(0.08), dryGate: uniform(1), nucleate: uniform(1), fogDecay: uniform(0.11), aspect: uniform(W / H),
-    edgeSeeds: uniform(params.edgeSeeds ?? 1), interiorSeeds: uniform(params.interiorSeeds ?? 0.0), centerSeed: uniform(params.centerSeed ?? 0),
+    thickRate: uniform(0.065), dryGate: uniform(1), nucleate: uniform(1), fogDecay: uniform(0.11), aspect: uniform(W / H),
+    edgeSeeds: uniform(params.edgeSeeds ?? 1), interiorSeeds: uniform(params.interiorSeeds ?? 0.04), centerSeed: uniform(params.centerSeed ?? 0),
     barU0: uniform(params.barU0 ?? 2), barU1: uniform(params.barU1 ?? 2),
   };
 
@@ -57,41 +58,67 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
   const at = (x, y) => clamp(y, int(0), Hi.sub(1)).mul(Wi).add(clamp(x, int(0), Wi.sub(1)));
   const uvOf = (x, y) => vec2(float(x).add(0.5).div(W), float(y).add(0.5).div(H));
 
-  // ---- init: sweeping Voronoi crystal domains + organic clustered edge nucleation ----
+  // ---- init: sweeping botanical crystal domains + organic clustered edge nucleation ----
   const initK = Fn(() => {
     const [x, y] = cellXY();
+    const ux = float(x).add(0.5).div(W);
+    const uy = float(y).add(0.5).div(H);
+
+    // Sweeping Voronoi crystal orientation domains
     const p = vec2(float(x), float(y)).div(P.grain);
     const cell = floor(p);
     const best = float(1e9).toVar(), ang = float(0).toVar();
     for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
       const c = cell.add(vec2(i, j));
-      const fp = c.add(h22(c.add(u.seed)).mul(0.85).add(0.075));
+      const fp = c.add(h22(c.add(u.seed)).mul(0.84).add(0.08));
       const d = length(fp.sub(p));
       If(d.lessThan(best), () => { best.assign(d); ang.assign(h21(c.add(u.seed.mul(3.1))).mul(Math.PI / 3)); });
     }
     orient.element(instanceIndex).assign(ang);
 
-    // Organic scalloped nucleation along the cold edges (creates graceful sweeping fern fans
-    // radiating from cold spots instead of uniform parallel picket fences!)
-    const edge = min(min(float(x), float(Wi.sub(1).sub(x))), min(float(y), float(Hi.sub(1).sub(y))));
-    const sc = float(x).add(float(y).mul(1.37));
-    const scallop = sin(sc.mul(0.032).add(u.seed)).mul(0.5).add(0.5)
-      .mul(sin(sc.mul(0.087).sub(1.4)).mul(0.4).add(0.6));
-    const rag = scallop.mul(6.5).add(sin(sc.mul(0.29)).mul(1.2)).add(1.8);
-    const isEdge = edge.lessThan(rag.mul(u.edgeSeeds));
+    const edgeL = float(x);
+    const edgeR = float(Wi.sub(1).sub(x));
+    const edgeB = float(y);
+    const edgeT = float(Hi.sub(1).sub(y));
+    const edge = min(min(edgeL, edgeR), min(edgeB, edgeT));
 
-    // Optional edge-hugging dust seeds (never dead center)
-    const sp = vec2(float(x), float(y)).div(68.0);
+    // Thin cold-putty rime rim + organic spaced nucleation clusters so sweeping fans radiate at varied angles
+    const sc = ux.mul(42.0).add(uy.mul(56.0));
+    const wave = sin(sc.add(u.seed)).mul(0.5).add(0.5)
+      .mul(sin(sc.mul(2.13).sub(1.1)).mul(0.45).add(0.55));
+    const thinRim = edge.lessThan(wave.mul(2.4).add(1.0).mul(u.edgeSeeds));
+
+    const seedStep = float(Math.max(18, Math.round(W * 0.018)));
+    const ex = float(x).div(seedStep);
+    const ey = float(y).div(seedStep);
+    const cx = floor(ex), cy = floor(ey);
+    const rx = h21(vec2(cx, float(1.7)).add(u.seed));
+    const ry = h21(vec2(float(3.3), cy).add(u.seed));
+    const botSeed = edgeB.lessThan(float(3.0).add(rx.mul(4.5)))
+      .and(abs(fract(ex).sub(rx.mul(0.6).add(0.2))).mul(seedStep).lessThan(2.5))
+      .and(rx.greaterThan(0.16));
+    const leftSeed = edgeL.lessThan(float(3.0).add(ry.mul(4.5)))
+      .and(abs(fract(ey).sub(ry.mul(0.6).add(0.2))).mul(seedStep).lessThan(2.5))
+      .and(ry.greaterThan(0.16));
+    const topSeed = edgeT.lessThan(float(2.4).add(rx.mul(3.5)))
+      .and(abs(fract(ex).sub(rx.mul(0.6).add(0.2))).mul(seedStep).lessThan(2.2))
+      .and(rx.greaterThan(0.26));
+
+    // Subtle edge-hugging secondary crystal stars very close to the cold sash/muntin
+    const dustScale = float(Math.max(54, Math.round(W * 0.048)));
+    const sp = vec2(float(x), float(y)).div(dustScale);
     const sc2 = floor(sp);
-    const sfp = sc2.add(h22(sc2.add(u.seed.mul(5.7))).mul(0.8).add(0.1));
-    const ux = float(x).add(0.5).div(W);
-    const uy = float(y).add(0.5).div(H);
-    const edgeZone = smoothstep(0.28, 0.05, min(min(ux, float(1).sub(ux)), min(uy, float(1).sub(uy))));
-    const isDust = length(sfp.sub(sp)).mul(68.0).lessThan(4.2)
+    const sfp = sc2.add(h22(sc2.add(u.seed.mul(5.7))).mul(0.76).add(0.12));
+    const barMid = u.barU0.add(u.barU1).mul(0.5);
+    const dToEdge = min(min(ux, uy), min(float(1).sub(uy).mul(1.5), abs(ux.sub(barMid)).mul(1.4)));
+    const edgeZone = smoothstep(0.12, 0.025, dToEdge);
+    const isDust = length(sfp.sub(sp)).mul(dustScale).lessThan(2.2)
       .and(h21(sc2.add(u.seed.mul(9.1))).lessThan(u.interiorSeeds.mul(edgeZone)));
-    const isCenter = length(vec2(float(x).sub(W / 2), float(y).sub(H / 2))).lessThan(5.0).and(u.centerSeed.greaterThan(0.5));
+
+    const isCenter = length(vec2(float(x).sub(W / 2), float(y).sub(H / 2))).lessThan(4.0).and(u.centerSeed.greaterThan(0.5));
 
     const isBar = ux.greaterThan(u.barU0).and(ux.lessThan(u.barU1));
+    const isEdge = thinRim.or(botSeed).or(leftSeed).or(topSeed);
     const phi = select(isEdge.or(isDust).or(isCenter).or(isBar), float(1), float(0));
     bufA.element(instanceIndex).assign(vec4(phi, 0, 0, 0));
     bufB.element(instanceIndex).assign(vec4(phi, 0, 0, 0));
@@ -104,8 +131,11 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const pD = src.element(at(x, y.sub(1))).x, pU = src.element(at(x, y.add(1))).x;
     const inv2dx = float(0.5).div(u.dx);
     const gx = pR.sub(pL).mul(inv2dx), gy = pU.sub(pD).mul(inv2dx);
-    // Gentle macro curl added to crystal axis so fern plumes sweep in graceful botanical arcs!
-    const curl = sin(float(x).mul(0.0045).add(float(y).mul(0.0032))).mul(0.26);
+    // Graceful sweeping botanical arcs across the pane (matched identically in glass.js!)
+    const ux = float(x).add(0.5).div(W);
+    const uy = float(y).add(0.5).div(H);
+    const curl = sin(ux.mul(6.8).add(uy.mul(4.9))).mul(0.28)
+      .add(cos(ux.mul(3.8).sub(uy.mul(6.4))).mul(0.15));
     const th = atan(gy, select(abs(gx).lessThan(1e-7), float(1e-7), gx)).sub(orient.element(instanceIndex).add(curl));
     const eps = u.epsBar.mul(float(1).add(u.delta.mul(cos(th.mul(6)))));
     const epsD = u.epsBar.mul(u.delta).mul(-6).mul(sin(th.mul(6)));
@@ -131,24 +161,31 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const E2 = aux.element(instanceIndex).z;
 
     // Asymmetric natural cold-window temperature map:
-    // Coldest in the bottom-left corner, lower rail, left stile, and along the vertical muntin;
-    // organic draft waves let sweeping fern fans reach far across the pane while keeping a warm breathing center.
+    // Dramatic sweeping cold plumes arching far up from the bottom-left corner, lower-left rail,
+    // top-left corner, and vertical muntin — alternating tall sweeping fern plumes with shorter
+    // delicate sprigs and a warm open viewing window in the upper-middle pane!
     const uvx = float(x).add(0.5).div(W);
     const uvy = float(y).add(0.5).div(H);
     const barMid = u.barU0.add(u.barU1).mul(0.5);
-    const nearLeft = smoothstep(0.54, 0.0, uvx);
-    const nearBot = smoothstep(0.58, 0.0, uvy);
-    const nearTop = smoothstep(0.74, 1.0, uvy).mul(0.58);
-    const nearBar = smoothstep(0.32, 0.0, abs(uvx.sub(barMid))).mul(0.92);
-    const cornerCold = smoothstep(0.58, 0.0, length(vec2(uvx, uvy))).mul(0.38);
-    const draft = sin(uvx.mul(6.8).add(uvy.mul(4.5))).mul(0.068)
-      .add(cos(uvx.mul(3.9).sub(uvy.mul(7.9))).mul(0.055));
-    const coldBoost = max(max(nearLeft, nearBot), max(nearTop, nearBar)).add(cornerCold);
-    const pVec = vec2(uvx.sub(0.34).mul(2.7), uvy.sub(0.60).mul(2.7));
+    const nearLeft = smoothstep(0.46, 0.0, uvx).mul(0.95);
+    const nearBot = smoothstep(0.54, 0.0, uvy).mul(0.92);
+    const nearTop = smoothstep(0.74, 1.0, uvy).mul(0.66);
+    const nearBar = smoothstep(0.30, 0.0, abs(uvx.sub(barMid))).mul(0.96);
+    // Strong asymmetric corner plumes (bottom-left sweeps high & diagonally across the pane!)
+    const cornerBL = smoothstep(0.72, 0.0, length(vec2(uvx.mul(1.05), uvy.mul(1.18)))).mul(0.58);
+    const cornerTL = smoothstep(0.56, 0.0, length(vec2(uvx.mul(1.15), float(1.0).sub(uvy).mul(1.15)))).mul(0.46);
+    const cornerBR = smoothstep(0.52, 0.0, length(vec2(uvx.sub(barMid).mul(1.35), uvy.mul(1.20)))).mul(0.42);
+    // Bold organic cold-draft fingers -> varied frond sizes (tall sweeping ferns next to tiny sprigs!)
+    const draft = sin(uvx.mul(6.4).add(uvy.mul(3.8)).add(0.7)).mul(0.125)
+      .add(cos(uvx.mul(4.1).sub(uvy.mul(8.3))).mul(0.095))
+      .add(sin(uvx.mul(13.8).sub(uvy.mul(9.7))).mul(0.055));
+    const coldBoost = max(max(nearLeft, nearBot), max(nearTop, nearBar))
+      .add(cornerBL).add(cornerTL).add(cornerBR);
+    const pVec = vec2(uvx.sub(0.39).mul(2.35), uvy.sub(0.59).mul(2.35));
     const pocket = exp(dot(pVec, pVec).negate());
     const dry = u.teqDry
-      .add(u.teqGrad.mul(coldBoost.sub(0.22)))
-      .sub(pocket.mul(u.teqGrad).mul(0.76))
+      .add(u.teqGrad.mul(coldBoost.sub(0.28)))
+      .sub(pocket.mul(u.teqGrad).mul(1.05))
       .add(draft);
 
     const teq = mix(dry, u.teqFog, clamp(fog.mul(1.5), 0, 1)).max(mix(dry, u.teqWater, clamp(water.mul(2.2), 0, 1)));
@@ -167,6 +204,8 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     const TN = T.add(u.dt.mul(lapT)).add(u.K.mul(phiN.sub(phi))).sub(u.dt.mul(u.cool).mul(T));
     dst.element(instanceIndex).assign(vec4(phiN, TN, fog, water));
   })().compute(N);
+
+  function uy_safe(v) { return v; }
 
   const auxA = makeAux(bufA), auxB = makeAux(bufB);
   const stepAB = makeStep(bufA, bufB, 0), stepBA = makeStep(bufB, bufA, 1);
@@ -199,7 +238,6 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
       const hseg = clamp(tRaw, 0, 1);
       const d = length(pa.sub(ba.mul(hseg))).div(u.wipeR);
       const core = smoothstep(1.0, 0.42, d);
-      // Deposit water meniscus ONLY on the left/right lateral sides of the finger stroke (never stamping cap arcs across the trail!)
       const sideMask = smoothstep(-0.02, 0.06, tRaw).mul(smoothstep(1.02, 0.94, tRaw));
       const rim = smoothstep(0.80, 1.06, d).mul(smoothstep(1.48, 1.06, d)).mul(sideMask);
       const wipedW = mix(water, float(0.08), core);
@@ -212,12 +250,13 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     fog.assign(fog.mul(exp(u.fogDecay.negate().mul(u.frameDt))));
     water.assign(water.mul(exp(float(-0.022).mul(u.frameDt))));
 
-    const ng = vec2(float(x), float(y)).div(24.0), nc = floor(ng);
+    const nucStep = float(Math.max(20, Math.round(W * 0.021)));
+    const ng = vec2(float(x), float(y)).div(nucStep), nc = floor(ng);
     const tq = floor(u.time.mul(30.0));
     const nfp = nc.add(h22(nc.add(tq.mul(0.37)).add(u.seed)).mul(0.8).add(0.1));
     const nfog = smoothstep(0.32, 0.85, fog);
     const fire = h21(nc.mul(1.37).add(tq.mul(0.113)).add(u.seed.mul(2.0))).lessThan(u.nucleate.mul(0.0042));
-    If(fire.and(length(nfp.sub(ng)).mul(24.0).lessThan(4.0)).and(nfog.greaterThan(0.5)), () => {
+    If(fire.and(length(nfp.sub(ng)).mul(nucStep).lessThan(3.0)).and(nfog.greaterThan(0.5)), () => {
       phi.assign(1);
       T.assign(0);
     });
@@ -245,25 +284,91 @@ export function createFrost(renderer, { W, H, seed = 1, params = {} }) {
     md.assign(vec4(thN, dirN, orient.element(instanceIndex)));
   })().compute(N);
 
+  // Precompute soft macro frond envelope (envBlur) & smoothed growth direction into tex2!
+  // This feeds the two-scale feathery ±60° micro-needle prisms in glass.js with zero per-pixel blur cost.
   const outK = Fn(() => {
     const [x, y] = cellXY();
     const s = bufA.element(instanceIndex);
     const md = meta.element(instanceIndex);
+
+    // 2-ring smooth frond envelope (radii 2 & 5 cells) so fine feathery micro-needles can extend
+    // smoothly 3-5mm past the macro Kobayashi stem edges and taper to pointed crystal tips!
+    const r1 = int(2), r2 = int(5);
+    const a1 = bufA.element(at(x.sub(r1), y)).x.add(bufA.element(at(x.add(r1), y)).x)
+      .add(bufA.element(at(x, y.sub(r1))).x).add(bufA.element(at(x, y.add(r1))).x)
+      .add(bufA.element(at(x.sub(r1), y.sub(r1))).x).add(bufA.element(at(x.add(r1), y.sub(r1))).x)
+      .add(bufA.element(at(x.sub(r1), y.add(r1))).x).add(bufA.element(at(x.add(r1), y.add(r1))).x)
+      .div(8.0);
+    const a2 = bufA.element(at(x.sub(r2), y)).x.add(bufA.element(at(x.add(r2), y)).x)
+      .add(bufA.element(at(x, y.sub(r2))).x).add(bufA.element(at(x, y.add(r2))).x)
+      .add(bufA.element(at(x.sub(r2), y.sub(r2))).x).add(bufA.element(at(x.add(r2), y.sub(r2))).x)
+      .add(bufA.element(at(x.sub(r2), y.add(r2))).x).add(bufA.element(at(x.add(r2), y.add(r2))).x)
+      .div(8.0);
+    const envBlur = clamp(s.x.mul(0.45).add(a1.mul(0.35)).add(a2.mul(0.20)), 0.0, 1.0);
+
+    // Propagate local growth direction smoothly into the immediate fringe around stems
+    const dSum = md.yz.mul(2.0)
+      .add(meta.element(at(x.sub(r1), y)).yz).add(meta.element(at(x.add(r1), y)).yz)
+      .add(meta.element(at(x, y.sub(r1))).yz).add(meta.element(at(x, y.add(r1))).yz)
+      .add(meta.element(at(x.sub(r2), y)).yz.mul(0.5)).add(meta.element(at(x.add(r2), y)).yz.mul(0.5))
+      .add(meta.element(at(x, y.sub(r2))).yz.mul(0.5)).add(meta.element(at(x, y.add(r2))).yz.mul(0.5));
+    const dl = length(dSum);
+    const dirSmooth = select(dl.greaterThan(0.05), dSum.div(dl.max(1e-5)), vec2(0));
+
     textureStore(tex, uvec2(x, y), vec4(s.x, s.z, s.w, md.x)).toWriteOnly();
-    textureStore(tex2, uvec2(x, y), vec4(md.y, md.z, s.y, md.w)).toWriteOnly();
+    textureStore(tex2, uvec2(x, y), vec4(dirSmooth.x, dirSmooth.y, envBlur, orient.element(instanceIndex))).toWriteOnly();
   })().compute(N);
 
   let salt = 0;
+  let activeTime = 0;
+  let needsOutput = true;
+  let liveAcc = 0;
+  const liveStepScale = P.liveStepScale ?? 0.55;
+
   return {
     W, H, tex, tex2, u, P, bufA, bufB, nodes: { stepAB, stepBA, auxA, auxB, envK, initK, iteration },
-    init() { renderer.compute(initK); renderer.compute(outK); },
+    init() {
+      renderer.compute(initK);
+      renderer.compute(outK);
+      activeTime = 0;
+      needsOutput = false;
+    },
     step(n = 1) {
-      for (let k = 0; k < n; k++) {
+      if (n <= 0) return;
+      const isLiveIdle = u.dryGate.value <= 0.001 && activeTime <= 0;
+      if (isLiveIdle) return;
+
+      let count = n;
+      if (u.dryGate.value <= 0.001) {
+        liveAcc += n * liveStepScale;
+        count = Math.floor(liveAcc);
+        liveAcc -= count;
+        if (count <= 0) return;
+        count = Math.min(count, 8);
+      }
+
+      for (let k = 0; k < count; k++) {
         u.stepSalt.value = (salt = (salt + 1) % 4096);
         renderer.compute(iteration);
       }
+      needsOutput = true;
     },
-    env(dt, t) { u.frameDt.value = dt; u.time.value = t; renderer.compute(envK); },
-    output() { renderer.compute(outK); },
+    env(dt, t) {
+      u.frameDt.value = dt;
+      u.time.value = t;
+      const interacting = u.breathAmt.value > 0.004 || u.wipeOn.value > 0.5;
+      if (interacting) activeTime = 36.0;
+
+      if (u.dryGate.value > 0.001 || activeTime > 0) {
+        renderer.compute(envK);
+        if (u.dryGate.value <= 0.001) activeTime = Math.max(0, activeTime - dt);
+        needsOutput = true;
+      }
+    },
+    output() {
+      if (!needsOutput) return;
+      renderer.compute(outK);
+      needsOutput = false;
+    },
   };
 }
