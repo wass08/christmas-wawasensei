@@ -6,6 +6,7 @@ Interactive Christmas experiences (Three.js r187, WebGPU + TSL) by Wawa Sensei.
 |---|---|---|
 | 1 | Glass bauble on a satin ribbon: pull it, let go | [`/1/`](https://christmas.wawasensei.dev/1/) (`experiences/01-glass-bauble`) |
 | 2 | Santa's sleigh and reindeer over a foggy 3D village: cinematic passes, or the team follows the mouse | [`/2/`](https://christmas.wawasensei.dev/2/) (`experiences/02-santa-sleigh`, dev port 5192) |
+| 3 | A frosted window at night: breathe on the glass, draw in the frost, it grows back | [`/3/`](https://christmas.wawasensei.dev/3/) (`experiences/03-frosty-window`, dev port 5194) |
 
 ```sh
 npm install                 # installs all experiences (npm workspaces)

@@ -16,5 +16,14 @@
     "subtitle": "Santa's sleigh over a foggy, lit village. Move your mouse and the team follows.",
     "thumb": "thumbs/02-santa-sleigh.jpg",
     "og": "og/christmas-2.jpg"
+  },
+  {
+    "slug": "3",
+    "dir": "03-frosty-window",
+    "number": "#3",
+    "name": "Christmas Experience",
+    "subtitle": "A frosted window on a winter night. Hold to breathe on the glass, drag to draw.",
+    "thumb": "thumbs/03-frosty-window.jpg",
+    "og": "og/christmas-3.jpg"
   }
 ]
