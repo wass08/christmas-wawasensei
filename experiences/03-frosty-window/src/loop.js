@@ -72,10 +72,10 @@ export const LOOP_PHASES = Object.freeze({
  *   - Physical glass aspect ratio: regionW / regionH = 0.78 / 0.455
  */
 export const DEFAULT_SAFE_BOX = Object.freeze({
-  u0: 0.08,
-  u1: 0.56,
-  v0: 0.24,
-  v1: 0.78,
+  u0: 0.145,
+  u1: 0.610,
+  v0: 0.27,
+  v1: 0.80,
   paneAspect: 0.78 / 0.455,
 });
 
@@ -204,16 +204,16 @@ export function loopInput(
   }
   const breathActive = breathLevel > 1e-3;
   const breathU0 = 0.5 * (uvBox.u0 + uvBox.u1);
-  const breathV0 = 0.5 * (uvBox.v0 + uvBox.v1) + 0.02 * (uvBox.v1 - uvBox.v0);
+  const breathV0 = 0.5 * (uvBox.v0 + uvBox.v1) - 0.01 * (uvBox.v1 - uvBox.v0);
   const breathSpan = clamp((progress - bStart) / Math.max(bEnd - bStart, 1e-6), 0, 1);
-  // Gentle figure-8 warmth drift so breath fog covers the writing zone organically
+  // Subtle natural exhale drift so the misty patch stays compact and organic
   const breathX = clamp(
-    breathU0 + Math.sin(breathSpan * Math.PI * 2) * 0.06 * (uvBox.u1 - uvBox.u0),
+    breathU0 + Math.sin(breathSpan * Math.PI * 2) * 0.032 * (uvBox.u1 - uvBox.u0),
     uvBox.u0,
     uvBox.u1,
   );
   const breathY = clamp(
-    breathV0 + Math.sin(breathSpan * Math.PI) * 0.035 * (uvBox.v1 - uvBox.v0),
+    breathV0 + Math.sin(breathSpan * Math.PI) * 0.020 * (uvBox.v1 - uvBox.v0),
     uvBox.v0,
     uvBox.v1,
   );

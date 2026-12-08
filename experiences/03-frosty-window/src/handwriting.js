@@ -327,106 +327,110 @@ function buildMerry() {
  *   1. Main connected word stroke: C-h-r-i-s-t-m-a-s
  *   2. i-dot stroke
  *   3. t-cross stroke
+ *
+ * Crafted with generous open counters, crisp ascenders, and clean non-colliding
+ * "stmas" letterforms so the word stays instantly legible even with a finger-width
+ * stroke in frosty glass at both 16:9 and 9:16 portrait viewports.
  */
 function buildChristmas() {
   const wordCmds = [
-    // Capital C: upper-right inward curl -> wide open crown & belly -> baseline -> sweep up into h
-    ['M', 1.24, 1.66],
-    ['C', 1.28, 1.94, 0.96, 2.06, 0.64, 1.94],
-    ['C', 0.18, 1.76, -0.02, 1.18, 0.06, 0.62],
-    ['C', 0.14, 0.12, 0.58, -0.02, 1.06, 0.10],
-    ['C', 1.32, 0.16, 1.54, 0.38, 1.76, 0.78],
+    // Capital C: open graceful upper curl -> bold round belly -> baseline -> sweep up into h
+    ['M', 1.24, 1.72],
+    ['C', 1.28, 2.02, 0.94, 2.14, 0.60, 2.00],
+    ['C', 0.14, 1.80, -0.04, 1.20, 0.05, 0.62],
+    ['C', 0.14, 0.10, 0.58, -0.04, 1.08, 0.08],
+    ['C', 1.36, 0.14, 1.58, 0.38, 1.80, 0.80],
 
-    // Lowercase h: tall open ascender loop -> clean straight stem down -> retrace -> rounded hump
-    ['C', 1.98, 1.18, 2.24, 1.74, 2.16, 1.98],
-    ['C', 2.08, 2.12, 1.84, 2.02, 1.78, 1.68],
-    ['C', 1.70, 1.20, 1.68, 0.54, 1.68, 0.06],
-    // Retrace up stem & over h-arch
-    ['C', 1.76, 0.64, 1.96, 1.04, 2.22, 1.02],
-    ['C', 2.44, 1.00, 2.46, 0.52, 2.46, 0.12],
-    ['C', 2.46, 0.00, 2.66, 0.06, 2.86, 0.34],
+    // Lowercase h: tall open ascender loop -> clean straight stem down -> wide open arch
+    ['C', 2.02, 1.22, 2.28, 1.80, 2.18, 2.04],
+    ['C', 2.08, 2.18, 1.84, 2.08, 1.78, 1.72],
+    ['C', 1.70, 1.22, 1.68, 0.54, 1.68, 0.06],
+    // Retrace up stem & over open h-arch
+    ['C', 1.76, 0.66, 1.98, 1.08, 2.26, 1.06],
+    ['C', 2.50, 1.04, 2.52, 0.54, 2.52, 0.12],
+    ['C', 2.52, 0.00, 2.74, 0.06, 2.94, 0.36],
 
-    // Lowercase r: crisp top peak -> subtle shoulder dip -> down stem -> baseline
-    ['C', 3.00, 0.54, 3.10, 0.84, 3.16, 1.04],
-    ['C', 3.26, 0.90, 3.42, 0.88, 3.56, 0.96],
-    ['C', 3.52, 0.64, 3.48, 0.28, 3.50, 0.10],
-    ['C', 3.52, 0.00, 3.70, 0.08, 3.88, 0.38],
+    // Lowercase r: crisp top peak -> clear cursive shoulder -> straight down stem -> baseline
+    ['C', 3.08, 0.58, 3.18, 0.88, 3.24, 1.10],
+    ['C', 3.36, 0.94, 3.54, 0.92, 3.68, 1.02],
+    ['C', 3.64, 0.66, 3.60, 0.28, 3.62, 0.10],
+    ['C', 3.64, 0.00, 3.84, 0.08, 4.04, 0.40],
 
-    // Lowercase i: up to clean tip -> straight back down -> baseline exit
-    ['C', 4.00, 0.60, 4.10, 0.84, 4.16, 1.02],
-    ['C', 4.14, 0.68, 4.12, 0.32, 4.16, 0.10],
-    ['C', 4.20, 0.00, 4.42, 0.06, 4.64, 0.36],
+    // Lowercase i: clean vertical stroke with generous spacing before s
+    ['C', 4.16, 0.62, 4.24, 0.88, 4.30, 1.08],
+    ['C', 4.28, 0.70, 4.26, 0.32, 4.30, 0.10],
+    ['C', 4.34, 0.00, 4.58, 0.06, 4.82, 0.38],
 
-    // Lowercase s: diagonal up to pointed apex -> round right belly -> crisp bottom tuck -> exit right
-    ['C', 4.80, 0.58, 4.94, 0.86, 5.02, 1.05],
-    ['C', 5.30, 0.82, 5.48, 0.52, 5.38, 0.24],
-    ['C', 5.28, 0.00, 4.88, -0.02, 4.74, 0.20],
-    ['C', 4.68, 0.30, 4.94, 0.12, 5.22, 0.08],
-    ['C', 5.44, 0.06, 5.60, 0.22, 5.74, 0.56],
+    // First lowercase s: tall crisp apex -> wide open rightward crescent belly -> clean baseline exit
+    ['C', 4.98, 0.62, 5.14, 0.94, 5.24, 1.18],
+    ['C', 5.60, 0.92, 5.76, 0.54, 5.64, 0.22],
+    ['C', 5.52, -0.02, 5.08, -0.04, 4.90, 0.18],
+    // Clean low baseline sweep out of s (no cramped knot) into tall t
+    ['C', 4.92, 0.06, 5.34, 0.02, 5.72, 0.14],
+    ['C', 5.96, 0.22, 6.12, 0.46, 6.26, 0.84],
 
-    // Lowercase t: tall clean unlooped stem up to 1.72 -> straight down -> baseline exit
-    ['C', 5.88, 0.90, 5.98, 1.36, 6.06, 1.74],
-    ['C', 6.04, 1.20, 6.00, 0.54, 6.04, 0.12],
-    ['C', 6.06, 0.00, 6.26, 0.06, 6.44, 0.38],
+    // Lowercase t: tall commanding unlooped stem up to 1.96 -> straight down -> generous exit into m
+    ['C', 6.38, 1.18, 6.46, 1.60, 6.52, 1.96],
+    ['C', 6.50, 1.36, 6.46, 0.56, 6.50, 0.12],
+    ['C', 6.54, 0.00, 6.80, 0.06, 7.02, 0.40],
 
-    // Lowercase m: three distinct flowing rounded humps
+    // Lowercase m: three wide, clearly separated rounded humps (zero crowding)
     // Hump 1
-    ['C', 6.54, 0.72, 6.66, 1.02, 6.82, 1.02],
-    ['C', 6.96, 1.02, 6.98, 0.54, 6.98, 0.10],
+    ['C', 7.12, 0.74, 7.26, 1.06, 7.46, 1.06],
+    ['C', 7.64, 1.06, 7.66, 0.54, 7.66, 0.10],
     // Hump 2
-    ['C', 7.06, 0.66, 7.22, 1.02, 7.42, 1.02],
-    ['C', 7.58, 1.02, 7.60, 0.54, 7.60, 0.10],
+    ['C', 7.76, 0.68, 7.96, 1.06, 8.20, 1.06],
+    ['C', 8.40, 1.06, 8.42, 0.54, 8.42, 0.10],
     // Hump 3
-    ['C', 7.68, 0.66, 7.84, 1.02, 8.04, 1.02],
-    ['C', 8.20, 1.02, 8.22, 0.50, 8.22, 0.12],
-    ['C', 8.22, 0.00, 8.42, 0.06, 8.64, 0.36],
+    ['C', 8.52, 0.68, 8.72, 1.06, 8.96, 1.06],
+    ['C', 9.16, 1.06, 9.18, 0.50, 9.18, 0.12],
+    ['C', 9.20, 0.00, 9.48, 0.06, 9.76, 0.36],
 
-    // Lowercase a: sweep up-right to top-right of oval -> smooth round CCW oval -> right stem down
-    ['C', 8.78, 0.66, 8.98, 0.96, 9.22, 0.90],
-    // Smooth counter-clockwise round oval of 'a'
-    ['C', 9.08, 1.08, 8.66, 1.02, 8.58, 0.56],
-    ['C', 8.52, 0.18, 8.76, 0.00, 9.02, 0.08],
-    ['C', 9.22, 0.16, 9.30, 0.62, 9.32, 0.96],
-    // Right downstroke of 'a'
-    ['C', 9.30, 0.62, 9.28, 0.28, 9.32, 0.10],
-    ['C', 9.36, 0.00, 9.56, 0.08, 9.76, 0.38],
+    // Lowercase a: wide open round counter (never fills in!) -> crisp vertical right stem -> exit
+    ['C', 9.94, 0.68, 10.20, 1.02, 10.48, 0.98],
+    // Wide open counter-clockwise oval of 'a'
+    ['C', 10.30, 1.16, 9.74, 1.08, 9.66, 0.58],
+    ['C', 9.60, 0.14, 9.92, -0.02, 10.28, 0.08],
+    ['C', 10.50, 0.16, 10.60, 0.62, 10.62, 1.02],
+    // Crisp vertical right downstroke of 'a'
+    ['C', 10.60, 0.62, 10.58, 0.26, 10.64, 0.10],
+    ['C', 10.70, -0.02, 11.02, 0.08, 11.30, 0.44],
 
-    // Final lowercase s: pointed apex -> generous right belly -> bottom tuck -> warm finishing flourish
-    ['C', 9.92, 0.60, 10.04, 0.86, 10.12, 1.05],
-    ['C', 10.40, 0.82, 10.58, 0.52, 10.48, 0.24],
-    ['C', 10.38, 0.00, 9.98, -0.02, 9.84, 0.20],
-    ['C', 9.78, 0.30, 10.04, 0.10, 10.34, 0.08],
-    ['C', 10.58, 0.08, 10.76, 0.22, 10.94, 0.40],
+    // Final lowercase s: crisp tall apex -> bold open rightward S-belly -> clean leftward base curl
+    // (stops cleanly on the left without a confusing loop-back flourish so it reads unmistakably as 's')
+    ['C', 11.46, 0.68, 11.60, 0.96, 11.72, 1.20],
+    ['C', 12.14, 0.92, 12.30, 0.50, 12.14, 0.16],
+    ['C', 11.98, -0.08, 11.44, -0.06, 11.20, 0.12],
   ];
 
-  // Short crisp fingertip dab for the i-dot centered above the slanted 'i' tip
+  // Crisp fingertip dab for the i-dot cleanly above the slanted 'i' tip
   const iDotCmds = [
-    ['M', 4.21, 1.48],
-    ['C', 4.26, 1.50, 4.31, 1.44, 4.25, 1.38],
-    ['C', 4.21, 1.36, 4.17, 1.42, 4.22, 1.46],
+    ['M', 4.35, 1.62],
+    ['C', 4.41, 1.65, 4.46, 1.58, 4.40, 1.52],
+    ['C', 4.35, 1.50, 4.30, 1.56, 4.36, 1.60],
   ];
 
-  // Slight-arc cross bar for the t-stem at x ~ 6.04, y ~ 1.28
+  // Bold, wide, gently rising crossbar for the tall t-stem at x ~ 6.52, y ~ 1.48
   const tCrossCmds = [
-    ['M', 5.66, 1.24],
-    ['Q', 6.06, 1.31, 6.48, 1.34],
+    ['M', 5.96, 1.42],
+    ['Q', 6.52, 1.50, 7.10, 1.54],
   ];
 
   return [
     {
       label: 'Christmas',
-      pts: slantPoints(resamplePolyline(flattenPath(wordCmds, 18), 0.04)),
+      pts: slantPoints(resamplePolyline(flattenPath(wordCmds, 18), 0.04), 0.125),
       pauseBefore: 0.28,
     },
     {
       label: 'i-dot',
-      pts: slantPoints(resamplePolyline(flattenPath(iDotCmds, 10), 0.025)),
+      pts: slantPoints(resamplePolyline(flattenPath(iDotCmds, 10), 0.025), 0.125),
       pauseBefore: 0.18,
       speedMul: 0.65,
     },
     {
       label: 't-cross',
-      pts: slantPoints(resamplePolyline(flattenPath(tCrossCmds, 12), 0.03)),
+      pts: slantPoints(resamplePolyline(flattenPath(tCrossCmds, 12), 0.03), 0.125),
       pauseBefore: 0.14,
       speedMul: 0.92,
     },
@@ -451,11 +455,11 @@ function buildMerryChristmas(layout = 'two') {
     return { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY };
   };
 
-  const bm = boundsOf(merry);
-  const bx = boundsOf(xmas);
   let combined;
 
   if (layout === 'one') {
+    const bm = boundsOf(merry);
+    const bx = boundsOf(xmas);
     // Single baseline at y = 0, natural word space between "Merry" and "Christmas"
     const wordGap = 1.05;
     const shiftX = bm.maxX + wordGap - bx.minX;
@@ -464,14 +468,25 @@ function buildMerryChristmas(layout = 'two') {
       ...xmas.map((s) => ({ ...s, pts: translatePoints(s.pts, shiftX, 0) })),
     ];
   } else {
-    // Two-line stacked layout: "Christmas" baseline at y = 0, "Merry" centered above it
-    const lineSpacing = 2.95;
+    // Two-line stacked layout: make "Christmas" slightly taller/bolder so the 9-letter second
+    // line reads as prominently and effortlessly as "Merry" above it.
+    const xmasTall = xmas.map((s) => ({
+      ...s,
+      pts: s.pts.map(([x, y]) => [x, y * 1.18]),
+    }));
+    const merryScaled = merry.map((s) => ({
+      ...s,
+      pts: s.pts.map(([x, y]) => [x * 0.92, y * 0.92]),
+    }));
+    const bm = boundsOf(merryScaled);
+    const bx = boundsOf(xmasTall);
+    const lineSpacing = 3.15;
     const xmasCenter = 0.5 * (bx.minX + bx.maxX);
     const merryCenter = 0.5 * (bm.minX + bm.maxX);
     const shiftMerryX = xmasCenter - merryCenter;
     combined = [
-      ...merry.map((s) => ({ ...s, pts: translatePoints(s.pts, shiftMerryX, lineSpacing) })),
-      ...xmas,
+      ...merryScaled.map((s) => ({ ...s, pts: translatePoints(s.pts, shiftMerryX, lineSpacing) })),
+      ...xmasTall,
     ];
   }
 

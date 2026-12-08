@@ -72,7 +72,7 @@ export function createFrost(renderer, { W, H, seed = 1, params = {}, enableSnaps
     teqGrad: uniform(params.teqGrad ?? 0.30),
     seed: uniform(seed), stepSalt: uniform(0),
     frameDt: uniform(1 / 60), time: uniform(0),
-    breathPos: uniform(new THREE.Vector2(-9, -9)), breathAmt: uniform(0), breathR: uniform(0.125),
+    breathPos: uniform(new THREE.Vector2(-9, -9)), breathAmt: uniform(0), breathR: uniform(0.102),
     wipeA: uniform(new THREE.Vector2(-9, -9)), wipeB: uniform(new THREE.Vector2(-9, -9)), wipeR: uniform(0.0175), wipeOn: uniform(0),
     thickRate: uniform(0.065), dryGate: uniform(1), nucleate: uniform(1), fogDecay: uniform(0.028), aspect: uniform(W / H),
     edgeSeeds: uniform(params.edgeSeeds ?? 1), interiorSeeds: uniform(params.interiorSeeds ?? 0.04), centerSeed: uniform(params.centerSeed ?? 0), fullMode: uniform(params.fullMode ?? 0),
@@ -320,25 +320,32 @@ export function createFrost(renderer, { W, H, seed = 1, params = {}, enableSnaps
     const asp = vec2(u.aspect, 1);
 
     const dB = uv.sub(u.breathPos).mul(asp);
-    // Organic isotropic 2D FBM breath cloud silhouette (natural wispy warm exhale, never geometric!)
-    const bn1 = vnoise(uv.mul(vec2(12.0, 8.5)).add(vec2(u.seed, u.time.mul(0.08))));
-    const bn2 = vnoise(uv.mul(vec2(26.0, 19.0)).sub(vec2(u.time.mul(0.11), u.seed.mul(0.7))));
-    const bOval = vec2(dB.x.mul(0.92), dB.y.mul(1.08));
-    const wob = float(0.76).add(bn1.mul(0.32)).add(bn2.mul(0.16));
+    // Organic irregular multi-scale misty breath silhouette (like real warm exhale on cold glass)
+    const bWarp = vec2(
+      vnoise(uv.mul(vec2(10.5, 9.0)).add(vec2(u.seed, u.time.mul(0.06)))).sub(0.5),
+      vnoise(uv.mul(vec2(9.5, 11.5)).add(vec2(u.seed.mul(1.7), u.time.mul(0.05)))).sub(0.5),
+    ).mul(u.breathR.mul(0.46));
+    const bn1 = vnoise(uv.mul(vec2(14.0, 10.5)).add(vec2(u.seed, u.time.mul(0.07))));
+    const bn2 = vnoise(uv.mul(vec2(30.0, 22.0)).sub(vec2(u.time.mul(0.09), u.seed.mul(0.7))));
+    const bOval = vec2(dB.x.add(bWarp.x).mul(0.86), dB.y.add(bWarp.y).mul(1.16));
+    const wob = float(0.58).add(bn1.mul(0.46)).add(bn2.mul(0.24));
     const rb = length(bOval).div(u.breathR.mul(wob));
-    const breath = exp(rb.mul(rb).mul(-1.55)).mul(u.breathAmt).mul(u.frameDt);
-    // Warm breath softens crystalline dendrites & frost veil into a lush, milky-wet fogged patch
-    // (NOT cleared bare glass!): phi melts softly, veil softens partway, and dense milky condensation rises.
-    const melt = clamp(breath.mul(0.82), 0, 1).mul(phi);
-    const veilTarget = vBase.mul(0.24);
-    const veilMelt = clamp(breath.mul(0.95), 0, 1).mul(max(veil.sub(veilTarget), 0.0));
+    const cloudPatch = mix(float(0.46), float(1.18), bn1.mul(0.62).add(bn2.mul(0.38)));
+    const breath = exp(rb.mul(rb).mul(-1.80)).mul(cloudPatch).mul(u.breathAmt).mul(u.frameDt);
+    // Warm breath softens crystalline dendrites & frost veil into a delicate, irregular misty patch
+    // (capped softly so sustained breath stays translucent & wispy instead of a bright solid disc!)
+    const melt = clamp(breath.mul(0.76), 0, 1).mul(phi);
+    const veilTarget = vBase.mul(0.40);
+    const veilMelt = clamp(breath.mul(0.80), 0, 1).mul(max(veil.sub(veilTarget), 0.0));
     phi.assign(phi.sub(melt));
     veil.assign(veil.sub(veilMelt));
+    const fogCap = clamp(float(0.18).add(bn1.mul(0.14)).add(bn2.mul(0.08)), 0.16, 0.40);
+    const fogHeadroom = max(fogCap.sub(fog), float(0.0));
     fog.assign(clamp(
-      fog.add(breath.mul(float(1).sub(fog)).mul(float(1).sub(phi.mul(0.35))).mul(3.4))
-        .add(veilMelt.mul(0.85))
-        .add(melt.mul(0.45)),
-      0, 1,
+      fog.add(breath.mul(fogHeadroom).mul(float(1).sub(phi.mul(0.35))).mul(3.1))
+        .add(veilMelt.mul(0.36))
+        .add(melt.mul(0.24)),
+      0, fogCap,
     ));
     water.assign(clamp(water.add(melt.mul(0.14)).add(veilMelt.mul(0.09)), 0, 1));
     T.assign(T.add(breath.mul(0.75)));

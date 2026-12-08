@@ -6,40 +6,42 @@ describe('src/sfx.js (computeVoiceParams)', () => {
   it('returns silent gains when all inputs are zero', () => {
     const p = computeVoiceParams({ breath: 0, fingerSpeed: 0, fingerPressure: 1, frostRate: 0 });
     assert.equal(p.breathGain, 0);
-    assert.equal(p.squeakGain, 0);
-    assert.equal(p.swishGain, 0);
+    assert.equal(p.rubGain, 0);
     assert.equal(p.frostClickRate, 0);
   });
 
-  it('keeps breath formants in the warm low-mid band and swells with level', () => {
-    const lo = computeVoiceParams({ breath: 0.2 });
-    const hi = computeVoiceParams({ breath: 1.0 });
-    assert.ok(hi.breathGain > lo.breathGain * 4);
-    assert.ok(hi.breathF1 > lo.breathF1 && hi.breathF1 < 600);
-    assert.ok(hi.breathF2 > lo.breathF2 && hi.breathF2 < 1400);
+  it('keeps breath soft, non-resonant, and fading naturally as a hold continues', () => {
+    const start = computeVoiceParams({ breath: 1.0, breathAge: 0.15 });
+    const mid = computeVoiceParams({ breath: 1.0, breathAge: 0.9 });
+    const longHold = computeVoiceParams({ breath: 1.0, breathAge: 2.0 });
+    assert.ok(start.breathGain > 0.05 && start.breathGain <= 0.18);
+    assert.ok(mid.breathGain < start.breathGain * 0.45, 'breath should fade after initial exhale');
+    assert.ok(longHold.breathGain < start.breathGain * 0.08, 'breath should nearly vanish on long hold');
+    assert.ok(start.breathCutoff >= 1200 && start.breathCutoff <= 2000);
   });
 
-  it('transitions from soft rubbery squeak when slow to smooth wet swish when fast', () => {
-    const slow = computeVoiceParams({ fingerSpeed: 0.09, fingerPressure: 0.9 });
+  it('produces a very faint smooth wet-glass rub that scales gently with speed and stays zero at rest', () => {
+    const rest = computeVoiceParams({ fingerSpeed: 0.001, fingerPressure: 0.9 });
+    const slow = computeVoiceParams({ fingerSpeed: 0.08, fingerPressure: 0.9 });
     const fast = computeVoiceParams({ fingerSpeed: 0.42, fingerPressure: 0.9 });
 
-    assert.ok(slow.squeakGain > 0.02, `expected audible slow squeak, got ${slow.squeakGain}`);
-    assert.ok(fast.squeakGain < slow.squeakGain * 0.25, 'squeak should melt away at high speed');
-    assert.ok(fast.swishGain > slow.swishGain * 2.5, 'wet swish should rise smoothly with speed');
-    assert.ok(fast.swishFreq > slow.swishFreq && fast.swishFreq <= 1400);
+    assert.equal(rest.rubGain, 0);
+    assert.ok(slow.rubGain > 0 && slow.rubGain < 0.03);
+    assert.ok(fast.rubGain > slow.rubGain * 3 && fast.rubGain <= 0.09);
+    assert.ok(fast.rubFreq > slow.rubFreq && fast.rubFreq <= 1800);
   });
 
-  it('scales frost crystal crackle density smoothly with frostRate and guards non-finite inputs', () => {
-    const r0 = computeVoiceParams({ frostRate: 0.01 });
+  it('keeps frost micro-crackle density sparse and guards non-finite inputs', () => {
+    const r0 = computeVoiceParams({ frostRate: 0.02 });
     const rMid = computeVoiceParams({ frostRate: 0.5 });
     const rHi = computeVoiceParams({ frostRate: 1.0 });
     assert.equal(r0.frostClickRate, 0);
-    assert.ok(rMid.frostClickRate > 2 && rMid.frostClickRate < rHi.frostClickRate);
-    assert.ok(rHi.frostClickRate <= 15);
+    assert.ok(rMid.frostClickRate > 0.5 && rMid.frostClickRate < rHi.frostClickRate);
+    assert.ok(rHi.frostClickRate <= 3.0, 'frost growth must stay sparse, never a continuous fizz');
 
-    const safe = computeVoiceParams({ breath: NaN, fingerSpeed: -5, fingerPressure: Infinity, frostRate: 2 });
+    const safe = computeVoiceParams({ breath: NaN, breathAge: -2, fingerSpeed: -5, fingerPressure: Infinity, frostRate: 2 });
     assert.equal(safe.breathGain, 0);
-    assert.equal(safe.swishGain, 0);
+    assert.equal(safe.rubGain, 0);
     assert.ok(Number.isFinite(safe.frostClickRate));
   });
 });

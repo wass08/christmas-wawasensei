@@ -364,6 +364,8 @@ let lastSfxBreathPan = 0;
 let lastSfxFingerSpeed = 0;
 let lastSfxFingerPressure = 0;
 let lastSfxFingerPan = 0;
+let lastSfxFingerX = 0.34;
+let lastSfxFingerY = 0.5;
 let lastSfxFrostRate = 0;
 
 function syncSoundUI() {
@@ -385,7 +387,11 @@ function ensureAudio() {
 function syncVoicesImmediate() {
   if (!sfx || !audioCtx || audioCtx.state !== 'running') return;
   sfx.setBreath(lastSfxBreath, { pan: lastSfxBreathPan });
-  sfx.setFinger(lastSfxFingerSpeed, lastSfxFingerPressure, { pan: lastSfxFingerPan });
+  sfx.setFinger(lastSfxFingerSpeed, lastSfxFingerPressure, {
+    pan: lastSfxFingerPan,
+    x: lastSfxFingerX,
+    y: lastSfxFingerY,
+  });
   sfx.setFrostGrowth(lastSfxFrostRate);
 }
 function unlockAudio() {
@@ -461,17 +467,18 @@ function computeLoopSafeBox() {
   if (aspect >= 1.15) {
     return { ...DEFAULT_SAFE_BOX, paneAspect: regionW / regionH };
   }
-  // Portrait / narrow viewports: raycast screen safe margins onto the glass plane
-  const tl = paneUV(innerWidth * 0.10, innerHeight * 0.22);
-  const tr = paneUV(innerWidth * 0.90, innerHeight * 0.22);
-  const bl = paneUV(innerWidth * 0.10, innerHeight * 0.68);
-  const br = paneUV(innerWidth * 0.90, innerHeight * 0.68);
+  // Portrait / narrow viewports: raycast screen safe margins onto the glass plane,
+  // shifted right and up clear of the foreground mug steam plume
+  const tl = paneUV(innerWidth * 0.18, innerHeight * 0.16);
+  const tr = paneUV(innerWidth * 0.94, innerHeight * 0.16);
+  const bl = paneUV(innerWidth * 0.18, innerHeight * 0.56);
+  const br = paneUV(innerWidth * 0.94, innerHeight * 0.56);
   const pts = [tl, tr, bl, br].filter(Boolean);
   if (pts.length < 4) return { ...DEFAULT_SAFE_BOX, paneAspect: regionW / regionH };
-  const u0 = THREE.MathUtils.clamp(Math.max(pts[0].x, pts[2].x), 0.055, barU0 - 0.18);
-  const u1 = THREE.MathUtils.clamp(Math.min(pts[1].x, pts[3].x), u0 + 0.16, barU0 - 0.045);
-  const v0 = THREE.MathUtils.clamp(Math.max(pts[2].y, pts[3].y), 0.28, 0.56);
-  const v1 = THREE.MathUtils.clamp(Math.min(pts[0].y, pts[1].y), v0 + 0.22, 0.84);
+  const u0 = THREE.MathUtils.clamp(Math.max(pts[0].x, pts[2].x), 0.125, barU0 - 0.18);
+  const u1 = THREE.MathUtils.clamp(Math.min(pts[1].x, pts[3].x), u0 + 0.18, barU0 - 0.022);
+  const v0 = THREE.MathUtils.clamp(Math.max(pts[2].y, pts[3].y), 0.34, 0.58);
+  const v1 = THREE.MathUtils.clamp(Math.min(pts[0].y, pts[1].y), v0 + 0.24, 0.86);
   return { u0, u1, v0, v1, paneAspect: regionW / regionH };
 }
 
@@ -479,8 +486,8 @@ let loopSafeBox = computeLoopSafeBox();
 
 function getLoopWipeR() {
   if (LOOP_TEXT === 'heart' || LOOP_TEXT === 'tree') return 0.0175;
-  if (LOOP_LAYOUT === 'one') return 0.0085;
-  return innerWidth < innerHeight ? 0.0098 : 0.0112;
+  if (LOOP_LAYOUT === 'one') return 0.0080;
+  return innerWidth < innerHeight ? 0.0080 : 0.0094;
 }
 
 const input = {
@@ -569,7 +576,7 @@ frost.u.dryGate.value = +(q.get('gate') ?? 0.0); // live: frost regrows only whe
 if (LOOP_T > 0) {
   const r = getLoopWipeR();
   frost.u.wipeR.value = r;
-  frost.u.breathR.value = 0.145;
+  frost.u.breathR.value = 0.088;
   drops.setWipeRadius(r * regionH);
   frost.snapshot0();
 } else {
@@ -613,17 +620,23 @@ function renderStreet(simT, force = false) {
 
 const panePan = (uVal) => THREE.MathUtils.clamp((uVal - 0.34) * 1.15, -0.75, 0.75);
 
-function pushSfxFrame({ breath, breathX, fingerSpeed, fingerPressure, fingerX, frostRate, released, dt }) {
+function pushSfxFrame({ breath, breathX, fingerSpeed, fingerPressure, fingerX, fingerY = 0.5, frostRate, released, dt }) {
   lastSfxBreath = breath;
   lastSfxBreathPan = panePan(breathX);
   lastSfxFingerSpeed = fingerSpeed;
   lastSfxFingerPressure = fingerPressure;
   lastSfxFingerPan = panePan(fingerX);
+  lastSfxFingerX = fingerX;
+  lastSfxFingerY = fingerY;
   lastSfxFrostRate = frostRate;
 
   if (!sfx || !audioCtx || audioCtx.state !== 'running') return;
   sfx.setBreath(lastSfxBreath, { pan: lastSfxBreathPan });
-  sfx.setFinger(lastSfxFingerSpeed, lastSfxFingerPressure, { pan: lastSfxFingerPan });
+  sfx.setFinger(lastSfxFingerSpeed, lastSfxFingerPressure, {
+    pan: lastSfxFingerPan,
+    x: lastSfxFingerX,
+    y: lastSfxFingerY,
+  });
   sfx.setFrostGrowth(lastSfxFrostRate);
   if (released && released.length > 0) {
     for (let i = 0; i < released.length; i++) {
@@ -669,6 +682,7 @@ if (LOOP_T > 0) {
     loopBellFired = false;
     loopSleighFired = false;
     loopBreathSmooth = 0;
+    if (sfx) sfx.resetLoopState();
   }
 
   function stepLoopTick(dt, audible) {
@@ -685,7 +699,7 @@ if (LOOP_T > 0) {
     const bTarget = state.breath.active ? state.breath.level : 0;
     loopBreathSmooth += (bTarget - loopBreathSmooth) * (1 - Math.exp(-dt * 12));
     fu.breathPos.value.set(state.breath.x, state.breath.y);
-    fu.breathAmt.value = loopBreathSmooth * 1.55;
+    fu.breathAmt.value = loopBreathSmooth * 0.78;
 
     let wipeOn = false;
     if (state.finger.down) {
@@ -750,18 +764,19 @@ if (LOOP_T > 0) {
         fingerSpeed: state.finger.down ? state.finger.speed : 0,
         fingerPressure: state.finger.down ? 0.9 : 0,
         fingerX: state.finger.x,
+        fingerY: state.finger.y,
         frostRate: state.regrowRate,
         released: dropRes.released,
         dt,
       });
       if (sfx && audioCtx && audioCtx.state === 'running') {
-        if (!loopBellFired && nextT >= LOOP_T * 0.12) {
+        if (!loopBellFired && nextT >= LOOP_T * 0.14) {
           loopBellFired = true;
-          sfx.triggerDistantBell({ level: 0.30, seed: 7001 });
+          sfx.triggerDistantBell({ level: 0.14, seed: 7001 });
         }
-        if (!loopSleighFired && nextT >= LOOP_T * 0.68) {
+        if (!loopSleighFired && nextT >= LOOP_T * 0.72) {
           loopSleighFired = true;
-          sfx.triggerDistantSleigh({ level: 0.26, seed: 7002 });
+          sfx.triggerDistantSleigh({ level: 0.13, seed: 7002 });
         }
       }
     }
@@ -869,10 +884,11 @@ if (LOOP_T > 0) {
     const held = input.down && input.mode === 'press' && now - input.t0 > 160;
     input.breath += ((held ? 1 : 0) - input.breath) * (1 - Math.exp(-dt * (held ? 5 : 3)));
     if (held && input.cur) fu.breathPos.value.lerp(input.cur, 1 - Math.exp(-dt * 8));
-    fu.breathAmt.value = input.breath * 1.65;
+    fu.breathAmt.value = input.breath * 1.20;
 
     let rawSpeed = 0;
     let fingerX = 0.34;
+    let fingerY = 0.50;
     if (input.mode === 'draw' && input.cur && input.last) {
       fu.wipeA.value.copy(input.last);
       fu.wipeB.value.copy(input.cur);
@@ -881,6 +897,7 @@ if (LOOP_T > 0) {
       const dv = input.cur.y - input.last.y;
       rawSpeed = Math.hypot(du, dv) / Math.max(dt, 1 / 240);
       fingerX = input.cur.x;
+      fingerY = input.cur.y;
       input.last = input.cur;
     } else {
       fu.wipeOn.value = 0;
@@ -916,6 +933,7 @@ if (LOOP_T > 0) {
       fingerSpeed: input.mode === 'draw' ? smoothFingerSpeed : 0,
       fingerPressure: input.mode === 'draw' ? 0.9 : 0,
       fingerX,
+      fingerY,
       frostRate: smoothRegrowRate,
       released: dropRes.released,
       dt,
