@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Christmas Experience #3 — WebGPU</title>
+  <link rel="icon" href="data:," />
+  <link rel="preload" href="/fonts/cormorant-garamond-500-italic-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/jetbrains-mono-500-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <style>
+    @font-face {
+      font-family: 'Cormorant Garamond'; font-style: italic; font-weight: 500; font-display: block;
+      src: url('/fonts/cormorant-garamond-500-italic-latin.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'JetBrains Mono'; font-style: normal; font-weight: 500; font-display: block;
+      src: url('/fonts/jetbrains-mono-500-latin.woff2') format('woff2');
+    }
+    html, body { margin: 0; height: 100%; background: #07080c; overflow: hidden; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+    .brand {
+      position: fixed; right: max(3.2vmin, 18px); bottom: max(3.2vmin, 18px);
+      width: clamp(96px, 11vmin, 220px); height: auto;
+      opacity: 0; pointer-events: none; user-select: none;
+      filter: drop-shadow(0 1px 6px rgba(0, 0, 0, 0.45));
+      transition: opacity 1.6s ease 0.6s;
+    }
+    body.ready .brand { opacity: 0.92; }
+    .title {
+      position: fixed; left: max(3.2vmin, 18px); bottom: max(3.2vmin, 18px);
+      margin: 0; display: flex; align-items: baseline; gap: 0.55em;
+      font-size: clamp(17px, 2.5vmin, 38px); line-height: 1; font-weight: 500;
+      pointer-events: none; user-select: none;
+      opacity: 0; transition: opacity 1.6s ease 0.6s;
+    }
+    body.ready .title { opacity: 1; }
+    .title-name {
+      font-family: 'Cormorant Garamond', Georgia, serif; font-style: italic; font-weight: 500;
+      color: #f4ecdf; letter-spacing: -0.01em;
+      text-shadow: 0 1px 2px rgba(4, 6, 12, 0.75), 0 2px 14px rgba(4, 6, 12, 0.55);
+    }
+    .title-num {
+      font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 500;
+      font-size: 0.5em; text-transform: uppercase; letter-spacing: 0.22em;
+      color: #d9b878; text-shadow: 0 1px 6px rgba(4, 6, 12, 0.6);
+    }
+    .hint {
+      position: fixed; left: 50%; top: max(3.2vmin, 18px); transform: translateX(-50%);
+      font: 500 10px/1 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.22em; text-transform: uppercase;
+      color: rgba(244, 236, 223, 0.7); text-shadow: 0 1px 6px rgba(4, 6, 12, 0.8);
+      pointer-events: none; user-select: none; opacity: 0; transition: opacity 1.2s ease;
+    }
+    body.ready .hint { opacity: 1; }
+    body.touched .hint { opacity: 0; }
+    html.no-ui .hint { display: none !important; }
+  </style>
+  <script>(function(){var q=new URLSearchParams(location.search);if(q.has('loop')||q.get('ui')==='0')document.documentElement.classList.add('no-ui');})();</script>
+</head>
+<body>
+  <div id="app" data-testid="scene-root"></div>
+  <div class="hint" data-testid="hint">Hold to breathe · drag to draw</div>
+  <h1 class="title" data-testid="title"><span class="title-name">Christmas Experience</span> <span class="title-num">#3</span></h1>
+  <img class="brand" data-testid="brand-logo" src="/brand/wawasensei-white.png" alt="Wawa Sensei" draggable="false" />
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
