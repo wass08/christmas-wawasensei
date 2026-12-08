@@ -11,6 +11,7 @@ import { createStreet } from './street.js';
 import { createBokeh, snowLights, preBlurStreet, bokehGather, discBlur } from './bokeh.js';
 import { createGlassMaterial } from './glass.js';
 import { createFrame } from './frame.js';
+import { createCup } from './cup.js';
 
 const q = new URLSearchParams(location.search);
 const app = document.getElementById('app');
@@ -246,6 +247,8 @@ scene.add(pane);
 
 const frame = await createFrame({ layout });
 scene.add(frame);
+const cup = await createCup({ layout, scene, camera, renderer, isMobile, frame });
+scene.add(cup.group);
 
 // Physically motivated moody warm-room vs cold-night lighting
 {
@@ -459,6 +462,7 @@ function frameStep() {
   uCam.value.copy(camOff);
 
   street.update(t);
+  cup.update(t, dt);
 
   // Street passes (rendered with the same oblique 3D camera -> exact perspective & parallax!)
   renderer.setRenderTarget(baseRT);
